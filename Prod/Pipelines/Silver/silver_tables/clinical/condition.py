@@ -252,9 +252,14 @@ def _prepare_condition_stage(df):
     return df
 
 
+# IQEMO_CLINICAL_V1: iQemo tumour detail on its condition stage rows (NULL on ARIA and Millennium rows).
+IQEMO_STAGE_COLUMNS = ('histology_code', 'histology_display', 'differentiation_display', 'morphology_behaviour_display',
+                       'metastatic_site', 'event_time_source')
+
+
 CROSS_QC = {
     'condition': CrossQc(model='condition', fk=('encounter_id', 'person_id'), dates=('event_after_death_30d', 'event_before_birth'), coded_axes={'condition_code': ('condition', False)}, extra_public_columns=('clinical_status_effective_datetime', 'onset_precision_flag', 'onset_precision_code', 'condition_omop_map_rule_id', 'condition_omop_map_version'), promote_lifecycle=['identity_status', 'person_id_resolved', 'encounter_id_resolved'], finish_steps=(_finish_condition,)),
-    'condition_stage': CrossQc(model='condition_stage', dates=('event_after_death_30d', 'event_before_birth'), coded_axes={'stage_code': ('stage_diagnosis', False)}, extra_public_columns=('stage_source_kind', 'stage_source_id', 'stage_prefix', 't_stage', 'n_stage', 'm_stage', 'stage_text', 'stage_rule_id', 'source_row_hash'), promote_lifecycle=['identity_status'], prepare_steps=(_prepare_condition_stage,)),
+    'condition_stage': CrossQc(model='condition_stage', dates=('event_after_death_30d', 'event_before_birth'), coded_axes={'stage_code': ('stage_diagnosis', False)}, extra_public_columns=('stage_source_kind', 'stage_source_id', 'stage_prefix', 't_stage', 'n_stage', 'm_stage', 'stage_text', 'stage_rule_id', 'source_row_hash') + IQEMO_STAGE_COLUMNS, promote_lifecycle=['identity_status'], prepare_steps=(_prepare_condition_stage,)),
 }
 _cross_qc = CrossQcBinding(CROSS_QC)
 _cross_qc_primitive = _cross_qc.primitive
@@ -1177,3 +1182,36 @@ COMMENTS = {'_clinical_condition_metadata': {'columns': {'activity_date': 'Prima
                                        'source) or a Millennium TNM statement (Uro TNM event or pathology '
                                        'report pTNM, INSR W1.14), with its source identifiers and staging '
                                        'details.'}}
+
+
+# IQEMO_CLINICAL_V1: the iQemo arm of clinical_condition_stage (comments are data; the release's comment step writes
+# them, as for every module).
+COMMENTS['clinical_condition_stage']['table'] = (
+    'One staging assertion: an ARIA diagnosis-and-staging record (frozen source), a Millennium TNM statement (Uro '
+    'TNM event or pathology report pTNM, INSR W1.14) or an iQemo diagnosis on a SACT treatment episode (ICD-10, TNM '
+    'as recorded, stage group, histology; IQEMO_CLINICAL_V1), with its source identifiers and staging details.')
+COMMENTS['clinical_condition_stage']['columns'].update({
+    'histology_code': 'ICD-O-3 morphology code of the tumour histology. iQemo rows only (bronze '
+                      'map_iqemo_diagnosis_staging.HISTOLOGY_ICDO3_CODE); NULL on ARIA and Millennium rows. '
+                      'IQEMO_CLINICAL_V1.',
+    'histology_display': 'Histology description as recorded in iQemo. iQemo rows only. IQEMO_CLINICAL_V1.',
+    'differentiation_display': 'Tumour differentiation (grade) as recorded in iQemo. iQemo rows only. IQEMO_CLINICAL_V1.',
+    'morphology_behaviour_display': 'Morphology behaviour (benign, in situ, malignant ...) as recorded in iQemo. iQemo '
+                                    'rows only. IQEMO_CLINICAL_V1.',
+    'metastatic_site': 'Metastatic site as recorded in iQemo (free text). iQemo rows only. IQEMO_CLINICAL_V1.',
+    'event_time_source': 'Which time event_datetime holds on an iQemo row: diagnosis_date (the recorded diagnosis '
+                         'date, about 1% of rows) or record_created (when the diagnosis was entered). NULL on ARIA '
+                         'and Millennium rows. IQEMO_CLINICAL_V1.',
+    'stage_source_kind': 'URO_TNM_EVENT or PATH_REPORT_PTNM (Millennium, bronze map_cancer_stage_mill.SOURCE_KIND, '
+                         'INSR W1.14), or iqemo_episode_diagnosis (IQEMO_CLINICAL_V1). NULL on ARIA rows.',
+    'stage_source_id': 'Clinical EVENT_ID or pathology report_version_id (Millennium), or the iQemo '
+                       'EpisodediagnosisID. NULL on ARIA rows.',
+    'stage_rule_id': 'URO_TNM_EVENTCD_V1 or PTNM_REGEX_V1 (Millennium), or IQEMO_DIAGNOSIS_ICD10_V1 (iQemo: '
+                     'sub-diagnosis ICD-10, else the diagnosis default code, else its category). NULL on ARIA rows.',
+    'stage_text': 'The matched statement or the event result text (Millennium), or the recorded T, N and M joined '
+                  'as "T3 N1 M0" (iQemo). NULL on ARIA rows.',
+    't_stage': 'T category as recorded (e.g. T2a, Tis, Tx; iQemo records the category without the T). NULL on ARIA '
+               'rows.',
+    'n_stage': 'N category as recorded (iQemo records the category without the N). NULL on ARIA rows.',
+    'm_stage': 'M category as recorded (iQemo records the category without the M). NULL on ARIA rows.',
+})

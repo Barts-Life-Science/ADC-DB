@@ -309,6 +309,119 @@ def _form_response_primitive():
     )
 
 
+# IQEMO_NOTES_FORMS_V1: iQemo form answers (bronze cancer_iqemo_notes_forms).
+SRC_IQEMO_FORM_RESPONSE = "4_prod.bronze.map_iqemo_form_response"
+
+
+def _iqemo_response_kind(r):
+    """PowerForm-style response kind of an iQemo answer: EMPTY, CODED_OPTION, NUMERIC, DATE or TEXT."""
+    data_type = r.ITEM_DATA_TYPE
+    return (F.when(r.DATA_VALUE.isNull(), F.lit("EMPTY"))
+            .when(data_type == "LOOKUP", F.lit("CODED_OPTION"))
+            .when((data_type == "NUMBER") & r.VALUE_NUMBER.isNotNull(), F.lit("NUMERIC"))
+            .when(data_type.isin("DATE", "DATETIME") & r.VALUE_DATETIME.isNotNull(), F.lit("DATE"))
+            .otherwise(F.lit("TEXT")))
+
+
+def _iqemo_form_response_rows():
+    # One row per iQemo answer whose form clinical_form publishes: the PowerForm primitive's parent rule, keyed on
+    # patient_event_key because iQemo forms have no dcp_forms_activity_id. Columns in the order form_response() has
+    # them before the axis passes. A LOOKUP answer's code is response_coding_code and its option text
+    # response_coding_display (bronze IQEMO_FORM_ANSWER_DECODE_V1); a MULTISELECT answer is its JSON list.
+    r = read_source(SRC_IQEMO_FORM_RESPONSE).alias("r")
+    published = (spark.read.table(_n("journey_clinical.form")).where(F.col("source_feed") == "iqemo_form")
+                 .select(F.col("patient_event_key").alias("_published_key")))
+    r = (r.withColumn("_parent_key", stable_id("form:iqemo:assessment", r.PATIENT_ASSESSMENT_ID))
+         .join(published, F.col("_parent_key") == F.col("_published_key"), "left_semi"))
+    lookup = F.col("ITEM_DATA_TYPE") == "LOOKUP"
+    value = F.col("DATA_VALUE")
+    return r.select(
+        F.lit(None).cast("bigint").alias("dcp_forms_activity_id"),
+        F.col("_parent_key").alias("patient_event_key"),
+        F.col("PATIENT_ASSESSMENT_ITEM_SCORE_ID").cast("string").alias("response_id"),
+        F.coalesce(F.col("ITEM_ORDER"), F.lit(0)).cast("long").alias("sequence"),
+        F.col("SECTION").alias("section"),
+        F.lit(None).cast("string").alias("section_id"),
+        F.col("ASSESSMENT_ITEM_ID").cast("string").alias("element_id"),
+        F.coalesce(F.col("ITEM_LABEL"), F.col("ITEM_NAME")).alias("element_label"),
+        F.lit(None).cast("string").alias("grid_name"),
+        F.lit(None).cast("string").alias("grid_row"),
+        _iqemo_response_kind(r).alias("response_kind"),
+        F.coalesce(F.col("ANSWER_VALUES_JSON"), value).alias("response_value_text"),
+        F.col("VALUE_NUMBER").cast("decimal(38,10)").alias("response_value_number"),
+        F.col("VALUE_DATETIME").alias("response_value_datetime"),
+        F.lit(None).cast("string").alias("response_value_time"),
+        F.when(lookup & value.isNotNull(), F.lit("urn:iqemo:assessment-item-option")).alias("response_coding_system"),
+        F.when(lookup, value).alias("response_coding_code"),
+        F.col("ANSWER_OPTION_DESC").alias("response_coding_display"),
+        F.lit(None).cast("string").alias("question_concept_id"),
+        F.lit(None).cast("string").alias("value_concept_id"),
+        F.lit(None).cast("string").alias("unit_concept_id"),
+        F.lit(None).cast("string").alias("unit_source"),
+        F.lit(None).cast("string").alias("value_mapping_source"),
+        F.lit(None).cast("string").alias("powerform_mapping_rule_id"),
+        F.lit(None).cast("string").alias("powerform_mapping_version"),
+        F.lit(None).cast("string").alias("canonical_value_mapping_rule_id"),
+        F.lit(None).cast("string").alias("canonical_match_status"),
+        F.lit(None).cast("string").alias("pregnancy_id"),
+        F.lit(None).cast("string").alias("pregnancy_match_method"),
+        F.lit(True).alias("active_ind"),
+        (F.col("SOURCE_PRESENT_IND") == 1).alias("source_present_ind"),
+        F.col("DELETED").alias("source_deleted_ind"),
+        F.lit(None).cast("string").alias("form_slug"),
+        F.lit(None).cast("string").alias("configured_column"),
+        F.lit(None).cast("int").alias("selection_rank"),
+        F.lit(False).alias("is_selected"),
+        F.col("ADC_UPDT").alias("loaded_at"),
+        # IQEMO_SNOMED_MAP_V1: the question's mapping, carried privately to _iqemo_question_axis (after the axis passes)
+        *[F.col(f"QUESTION_{c.upper()}").alias(f"_iq_q_{c}") for c in IQEMO_QUESTION_FIELDS],
+    )
+
+
+# IQEMO_SNOMED_MAP_V1: bronze QUESTION_<field> columns the iQemo rows carry into the question axis.
+IQEMO_QUESTION_FIELDS = ("snomed_code", "snomed_display", "omop_concept_id", "source_concept_id", "map_status",
+                         "map_method", "map_rule_id", "map_version", "map_cosine", "map_scoring_model",
+                         "map_candidate_count", "map_candidate_set_id", "map_reason")
+
+
+def _iqemo_question_axis(df):
+    # IQEMO_SNOMED_MAP_V1: the iQemo rows' question axis from their own mapping (text-embedding-3-large candidates,
+    # Opus 5.5 verified; bronze map_iqemo_form_response QUESTION_*), in place of the PowerForm concept validation the
+    # axis pass gave them (they have no concept id, so it said no_candidate). A rejected question keeps no code and
+    # reads judge_rejected with the verifier's reason; a question outside the pass keeps the axis pass's values.
+    # PowerForm rows (no _iq_q_map_status) are untouched. Gold admits the mapped rows through the policy band
+    # iqemo:llm_verified (rule id, scoring model, hierarchy token in the version).
+    iq = F.col("_iq_q_map_status").isin("mapped", "judge_rejected")
+    mapped = F.col("_iq_q_map_status") == "mapped"
+    snomed = F.lit("http://snomed.info/sct")
+    values = {
+        "question_snomed_code": F.when(mapped, F.col("_iq_q_snomed_code")),
+        "question_snomed_display": F.when(mapped, F.col("_iq_q_snomed_display")),
+        "question_omop_concept_id": F.when(mapped, F.col("_iq_q_omop_concept_id")),
+        "question_omop_source_concept_id": F.when(mapped, F.col("_iq_q_source_concept_id")),
+        "question_target_system": F.when(mapped, snomed),
+        "question_target_code": F.when(mapped, F.col("_iq_q_snomed_code")),
+        "question_target_display": F.when(mapped, F.col("_iq_q_snomed_display")),
+        "question_map_method": F.when(mapped, F.col("_iq_q_map_method")),
+        "question_map_version": F.col("_iq_q_map_version"),
+        "question_map_rule_id": F.col("_iq_q_map_rule_id"),
+        "question_map_confidence": F.lit(None),
+        "question_map_cosine": F.when(mapped, F.col("_iq_q_map_cosine")),
+        "question_map_scoring_model": F.col("_iq_q_map_scoring_model"),
+        "question_map_candidate_count": F.col("_iq_q_map_candidate_count"),
+        "question_map_competing_count": F.col("_iq_q_map_candidate_count"),
+        "question_map_candidate_set_id": F.col("_iq_q_map_candidate_set_id"),
+        "question_map_status": F.col("_iq_q_map_status"),
+        "question_map_status_reason": F.when(~mapped, F.col("_iq_q_map_reason")),
+        "question_map_component_index": F.lit(1), "question_map_component_count": F.lit(1),
+        "question_map_rollup_levels": F.lit(None),
+    }
+    types = dict(df.dtypes)
+    for column, value in values.items():
+        df = df.withColumn(column, F.when(iq, value.cast(types[column])).otherwise(F.col(column)))
+    return df.drop(*[c for c in df.columns if c.startswith("_iq_q_")])
+
+
 @materialized_view(
     name=_n("journey_clinical.form_response"),
     refresh_policy="auto",
@@ -344,6 +457,8 @@ def form_response():
         F.coalesce(F.col("s.is_selected"), F.lit(False)).alias("is_selected"),
         F.col("p.loaded_at").alias("loaded_at"),
     )
+    # IQEMO_NOTES_FORMS_V1: the iQemo answers join here, after the PowerForm selection, before the axis passes.
+    df = df.unionByName(_iqemo_form_response_rows(), allowMissingColumns=True)   # + their private _iq_q_*
     question_text = F.concat_ws("|", F.coalesce("form_slug", F.lit("unconfigured")),
                                 F.coalesce("section", F.lit("")), F.coalesce("element_label", F.lit("")))
     answer_text = F.coalesce("response_coding_display", "response_value_text")
@@ -369,6 +484,7 @@ def form_response():
         F.col("unit_concept_id").cast("string"), F.col("unit_concept_id"),
         "response has no validated standard unit concept",
     )
+    df = _iqemo_question_axis(df)   # IQEMO_SNOMED_MAP_V1: iQemo questions take their own mapping
     return (df.withColumn("promoted_to_table",
                           F.when(F.col("configured_column").isNotNull(),
                                  F.concat(F.lit("clinical_form_"), F.col("form_slug"))))

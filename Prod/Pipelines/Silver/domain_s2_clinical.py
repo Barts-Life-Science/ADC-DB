@@ -10,11 +10,13 @@ modules declare exactly the datasets the partition gives the domain, then declar
 from pyspark.sql import SparkSession
 
 from silver_core import journey_core as core
-from silver_tables.clinical import allergy_intolerance, cancer_treatment, cancer_treatment_cycle, clinical_finding, clinical_score, clinical_score_component, condition, condition_revision, condition_stage, endoscopy_finding, event_feeds, family_history, imaging_accession_member, imaging_exam, implant_attribute, implant_opcs_link, med_admin_ingredient, med_order_action, med_order_detail, med_order_ingredient, medication_admin, medication_admin_ingredient, medication_admin_status, medication_dispense, medication_order, medication_order_attribute, medication_order_detail, medication_order_ingredient, medication_order_status, numeric_clinical_score, numeric_vital_sign, opcs_procedure_block, presenting_complaint, problem_revision, procedure, procedure_implant_attribute, procedure_indication, promoted_clinical_score, promoted_vital_sign, transfusion, transfusion_event, vital_sign
+from silver_tables.clinical import allergy_intolerance, cancer_drug_administration, cancer_drug_dose_change, cancer_treatment, cancer_treatment_cycle, clinical_finding, clinical_score, clinical_score_component, condition, condition_revision, condition_stage, endoscopy_finding, event_feeds, family_history, imaging_accession_member, imaging_exam, implant_attribute, implant_opcs_link, med_admin_ingredient, med_order_action, med_order_detail, med_order_ingredient, medication_admin, medication_admin_ingredient, medication_admin_status, medication_dispense, medication_order, medication_order_attribute, medication_order_detail, medication_order_ingredient, medication_order_status, numeric_clinical_score, numeric_vital_sign, opcs_procedure_block, presenting_complaint, problem_revision, procedure, procedure_implant_attribute, procedure_indication, promoted_clinical_score, promoted_vital_sign, transfusion, transfusion_event, vital_sign
 
 DOMAIN = "S2_clinical"
 DATASETS = [
     "_clinical_allergy_intolerance_metadata",
+    "_clinical_cancer_drug_administration_metadata",
+    "_clinical_cancer_drug_dose_change_metadata",
     "_clinical_cancer_treatment_cycle_metadata",
     "_clinical_cancer_treatment_metadata",
     "_clinical_clinical_finding_metadata",
@@ -82,6 +84,8 @@ DATASETS = [
     "_events_feed_transfusion",
     "_events_feed_vital_sign",
     "clinical_allergy_intolerance",
+    "clinical_cancer_drug_administration",
+    "clinical_cancer_drug_dose_change",
     "clinical_cancer_treatment",
     "clinical_cancer_treatment_cycle",
     "clinical_clinical_finding",
@@ -111,7 +115,7 @@ DATASETS = [
     "clinical_transfusion_event",
     "clinical_vital_sign",
 ]
-MODULES = [allergy_intolerance, cancer_treatment, cancer_treatment_cycle, clinical_finding, clinical_score, clinical_score_component, condition, condition_revision, condition_stage, endoscopy_finding, event_feeds, family_history, imaging_accession_member, imaging_exam, implant_attribute, implant_opcs_link, med_admin_ingredient, med_order_action, med_order_detail, med_order_ingredient, medication_admin, medication_admin_ingredient, medication_admin_status, medication_dispense, medication_order, medication_order_attribute, medication_order_detail, medication_order_ingredient, medication_order_status, numeric_clinical_score, numeric_vital_sign, opcs_procedure_block, presenting_complaint, problem_revision, procedure, procedure_implant_attribute, procedure_indication, promoted_clinical_score, promoted_vital_sign, transfusion, transfusion_event, vital_sign]
+MODULES = [allergy_intolerance, cancer_drug_administration, cancer_drug_dose_change, cancer_treatment, cancer_treatment_cycle, clinical_finding, clinical_score, clinical_score_component, condition, condition_revision, condition_stage, endoscopy_finding, event_feeds, family_history, imaging_accession_member, imaging_exam, implant_attribute, implant_opcs_link, med_admin_ingredient, med_order_action, med_order_detail, med_order_ingredient, medication_admin, medication_admin_ingredient, medication_admin_status, medication_dispense, medication_order, medication_order_attribute, medication_order_detail, medication_order_ingredient, medication_order_status, numeric_clinical_score, numeric_vital_sign, opcs_procedure_block, presenting_complaint, problem_revision, procedure, procedure_implant_attribute, procedure_indication, promoted_clinical_score, promoted_vital_sign, transfusion, transfusion_event, vital_sign]
 
 spark = SparkSession.builder.getOrCreate()
 configured = spark.conf.get("journey.silver_domain", "")

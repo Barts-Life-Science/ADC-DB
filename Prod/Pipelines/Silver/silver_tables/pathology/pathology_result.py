@@ -66,6 +66,7 @@ RESULT_SOURCE_COLUMNS = [
     "value_canonical",  # SDI_PATH_V1
     "canonical_conversion",  # SDI_PATH_V1
     "non_clinical_test_ind",  # BBR_FOLDIN_V1 BBR-9b
+    "result_line_role",  # PATH_XARM_20261128
     "reference_range_low",
     "reference_range_high",
     "interpretation_code",
@@ -133,6 +134,7 @@ RESULT_PUBLIC_COLUMNS = [
     'value_canonical',  # SDI_PATH_V1
     'canonical_conversion',  # SDI_PATH_V1
     'non_clinical_test_ind',  # BBR_FOLDIN_V1 BBR-9b
+    'result_line_role',  # PATH_XARM_20261128
     'reference_range_low',
     'reference_range_high',
     'interpretation_code',
@@ -1147,3 +1149,6 @@ COMMENTS = {'_clinical_pathology_result_metadata': {'columns': {'activity_date':
                                            'withheld_identity_ind': 'Withheld identity indicator.'},
                                'table': 'One pathology result with typed values, units, ranges and retained '
                                         'mapping evidence.'}}
+
+# PATH_XARM_20261128: comment of the new column.
+COMMENTS['clinical_pathology_result']['columns']['result_line_role'] = "What this line is: 'result' (a finding of the test), 'comment' (free-text remarks published under the test's code, e.g. method or referral notes) or 'interpretation' (an interpretive statement). From 3_lookup.omop.pathology_result_line_role (name rules verified by Claude Opus 5.5, PATH_XARM_20261128); a line not listed is 'result'. Count tests or patients tested on result_line_role = 'result'."

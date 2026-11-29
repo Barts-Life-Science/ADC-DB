@@ -36,7 +36,12 @@ class PipelineConfig:
     order_detail_table: str = "4_prod.raw.mill_order_detail"
     orders_table: str = "4_prod.raw.mill_orders"
     code_value_table: str = "3_lookup.mill.mill_code_value"
-    enable_result_equivalence: bool = False
+    # PATH_XARM_20261128: TFC/Cerner result pairing is on (TFC preferred; gold keeps the preferred copy).
+    enable_result_equivalence: bool = True
+    arm_pair_table: str = "3_lookup.omop.pathology_test_arm_pair"
+    # COREFIX_20261124 WS5: governed test map (requested-test concepts) and the Cerner order catalogue.
+    test_concept_map_table: str = "3_lookup.omop.pathology_test_concept_map"
+    order_catalog_table: str = "3_lookup.mill.mill_order_catalog"
 
 
 def _imports():
@@ -1450,6 +1455,86 @@ def build_accession_rows(spark, source_stage, config: PipelineConfig):
     return grouped.withColumn("created_at", F.coalesce(F.col("created_at"), F.current_timestamp()))
 
 
+# ---- COREFIX_20261124 WS5: requested tests take a governed concept from the pathology test map ------------------------
+# A requested test (an order or a TFC test-list code) is not a result, so the test map (keyed by order/test code AND
+# result description) gives an order a concept only where that is unambiguous:
+#   path_order_self_key_v1       the map has a key whose description is the order code itself (the order's own row);
+#   path_order_single_member_v1  every mapped result key under the order code carries the same concept (a
+#                                single-analyte order).
+# Panels whose results map to different analytes get mapping_status 'ambiguous' (no single concept); order codes
+# with no mapped result key get 'unmapped'. TFC rows keep the
+# master-orderable SNOMED where it exists and take the map only where it does not. SNOMED code only when the concept
+# is a SNOMED concept, LOINC code only when it is LOINC. Cerner test_description is the order catalogue description.
+ORDER_RULE_SELF, ORDER_RULE_SINGLE = "path_order_self_key_v1", "path_order_single_member_v1"
+_ORDER_MAPPED_TIERS = ("curated", "auto_high", "auto_low")
+
+
+def _order_concepts(spark, config: PipelineConfig, code_system):
+    """One row per order code of `code_system` that has any mapped result key: _oc_code, _oc_cid, _oc_snomed,
+    _oc_loinc, _oc_rule (the two rules above; the self row wins). _oc_cid is NULL for a panel (members map to
+    different concepts), so a caller can tell a panel from an order code the map does not know."""
+    _, _, F, _ = _imports()
+    tm = (spark.table(config.test_concept_map_table)
+          .where((F.col("code_system") == code_system) & F.col("confidence_tier").isin(*_ORDER_MAPPED_TIERS)
+                 & F.col("measurement_concept_id").isNotNull())
+          .select(F.trim(F.col("code")).alias("_oc_code"), F.trim(F.col("description")).alias("_oc_desc"),
+                  F.col("measurement_concept_id").cast("long").alias("_oc_cid")))
+    self_rows = (tm.where(F.lower("_oc_desc") == F.lower("_oc_code")).groupBy("_oc_code")
+                 .agg(F.min("_oc_cid").alias("_self_cid"), F.countDistinct("_oc_cid").alias("_self_n")))
+    members = tm.groupBy("_oc_code").agg(F.min("_oc_cid").alias("_one_cid"), F.countDistinct("_oc_cid").alias("_n"))
+    picked = (members.join(self_rows, "_oc_code", "left")
+              .select("_oc_code",
+                      F.when(F.col("_self_n") == 1, F.col("_self_cid"))
+                       .when(F.col("_n") == 1, F.col("_one_cid")).alias("_oc_cid"),
+                      F.when(F.col("_self_n") == 1, F.lit(ORDER_RULE_SELF))
+                       .when(F.col("_n") == 1, F.lit(ORDER_RULE_SINGLE)).alias("_oc_rule")))
+    concept = spark.table(config.omop_concept_table).select(
+        F.col("concept_id").cast("long").alias("_oc_cid"), F.col("vocabulary_id").alias("_oc_vocab"),
+        F.col("concept_code").alias("_oc_ccode"))
+    return (picked.join(concept, "_oc_cid", "left")
+            .select("_oc_code", "_oc_cid", "_oc_rule",
+                    F.when(F.col("_oc_vocab") == "SNOMED", F.col("_oc_ccode")).alias("_oc_snomed"),
+                    F.when(F.col("_oc_vocab") == "LOINC", F.col("_oc_ccode")).alias("_oc_loinc")))
+
+
+def _requested_test_governed(spark, raw, linked, config: PipelineConfig):
+    """(raw, linked) requested-test frames with governed concepts filled (see the section header) and the Cerner
+    catalogue description. Columns and keys are unchanged."""
+    _, _, F, _ = _imports()
+    cerner = _order_concepts(spark, config, "CERNER_TESTCODE")
+    linked = (linked.join(cerner, F.trim(F.col("order_mnemonic")) == F.col("_oc_code"), "left")
+              .withColumn("test_omop_concept_id", F.col("_oc_cid"))
+              .withColumn("test_snomed_code", F.col("_oc_snomed"))
+              .withColumn("test_loinc_code", F.col("_oc_loinc"))
+              .withColumn("mapping_status", F.when(F.col("_oc_cid").isNotNull(), F.lit("mapped"))
+                          .when(F.col("_oc_code").isNotNull(), F.lit("ambiguous"))
+                          .otherwise(F.lit("unmapped")))
+              .withColumn("mapping_rule_id", F.col("_oc_rule"))
+              .drop("_oc_code", "_oc_cid", "_oc_rule", "_oc_snomed", "_oc_loinc"))
+    orders = (spark.table(config.orders_table).select(F.col("ORDER_ID").cast("long").alias("_cat_order"),
+                                                      F.col("CATALOG_CD").cast("long").alias("_cat_cd"))
+              .join(linked.select(F.col("order_id").cast("long").alias("_cat_order")).distinct(), "_cat_order", "left_semi")
+              .dropDuplicates(["_cat_order"]))
+    catalog = (spark.table(config.order_catalog_table)
+               .select(F.col("CATALOG_CD").cast("long").alias("_cat_cd"), F.trim(F.col("DESCRIPTION")).alias("_cat_desc"))
+               .where(F.col("_cat_desc").isNotNull() & (F.col("_cat_desc") != "")).dropDuplicates(["_cat_cd"]))
+    linked = (linked.join(orders.join(catalog, "_cat_cd", "left"),
+                          F.col("order_id").cast("long") == F.col("_cat_order"), "left")
+              .withColumn("test_description", F.coalesce(F.col("_cat_desc"), F.col("order_mnemonic")))
+              .drop("_cat_order", "_cat_cd", "_cat_desc"))
+    tfc = _order_concepts(spark, config, "TFC")
+    raw_has_own = F.col("test_omop_concept_id").isNotNull() | F.col("test_snomed_code").isNotNull()
+    raw = (raw.join(tfc, F.upper(F.trim(F.col("tlc_code"))) == F.upper(F.col("_oc_code")), "left")
+           .withColumn("_use_map", ~raw_has_own & F.col("_oc_cid").isNotNull())
+           .withColumn("test_omop_concept_id", F.when(F.col("_use_map"), F.col("_oc_cid")).otherwise(F.col("test_omop_concept_id")))
+           .withColumn("test_snomed_code", F.when(F.col("_use_map"), F.col("_oc_snomed")).otherwise(F.col("test_snomed_code")))
+           .withColumn("test_loinc_code", F.when(F.col("_use_map"), F.col("_oc_loinc")).otherwise(F.col("test_loinc_code")))
+           .withColumn("mapping_status", F.when(F.col("_use_map"), F.lit("mapped")).otherwise(F.col("mapping_status")))
+           .withColumn("mapping_rule_id", F.when(F.col("_use_map"), F.col("_oc_rule")).otherwise(F.col("mapping_rule_id")))
+           .drop("_use_map", "_oc_code", "_oc_cid", "_oc_rule", "_oc_snomed", "_oc_loinc"))
+    return raw, linked
+
+
 def build_requested_test_rows(spark, source_stage, config: PipelineConfig):
     _, Window, F, _ = _imports()
     raw = (
@@ -1537,6 +1622,8 @@ def build_requested_test_rows(spark, source_stage, config: PipelineConfig):
         .withColumn("mapping_status", F.lit("unmapped"))
         .withColumn("mapping_rule_id", F.lit(None).cast("string"))
     )
+    # COREFIX_20261124 WS5: governed concepts for requested tests and the Cerner catalogue description.
+    raw, linked = _requested_test_governed(spark, raw, linked, config)
     combined = raw.select(*[c.name for c in contract("map_pathology_requested_test").columns if c.name not in {"canonical_requested_test_id", "source_payload_hash", "contract_version", "ADC_UPDT"} and c.name in raw.columns]).unionByName(
         linked.select(*[c.name for c in contract("map_pathology_requested_test").columns if c.name not in {"canonical_requested_test_id", "source_payload_hash", "contract_version", "ADC_UPDT"} and c.name in linked.columns]),
         allowMissingColumns=True,
@@ -1682,6 +1769,12 @@ def build_report_rows(spark, source_stage, config: PipelineConfig, mapped=None):
     )
 
 
+def _arm_pair_display(col):
+    """PATH_XARM_20261128: a test display as the arm-pair table keys it (lower case, single spaces, trimmed)."""
+    _, _, F, _ = _imports()
+    return F.lower(F.trim(F.regexp_replace(col, r"\s+", " ")))
+
+
 def build_result_equivalence_rows(spark, source_stage, report_rows, config: PipelineConfig, mapped=None):
     """Result-equivalence rows of the source stage's parents. `mapped` as in build_report_rows."""
     _, Window, F, _ = _imports()
@@ -1717,22 +1810,43 @@ def build_result_equivalence_rows(spark, source_stage, report_rows, config: Pipe
 
     pair_map = None
     if config.enable_result_equivalence:
-        raw = base.filter((F.col("source_table") == "raw") & F.col("measurement_concept_id").isNotNull()).alias("r")
-        linked = base.filter((F.col("source_table") == "linked") & F.col("measurement_concept_id").isNotNull()).alias("l")
+        # PATH_XARM_20261128: a TFC row and a Cerner row of one accession are the same result when their values are the same and
+        # their dates at most a day apart, and either (route 1, same_omop_value_unit_date_v1) they carry the same
+        # concept and unit, or (route 2, xarm_value_date_v1) the arm-pair table says that TFC test and that Cerner
+        # line carry the same results. Route 2 is what pairs copies whose concepts or unit spellings differ
+        # ('ng/L' / 'Nanograms/litre') or that are unmapped. Each row may pair once (1:1 guard below).
+        raw = base.filter((F.col("source_table") == "raw") & (F.col("_value_norm") != "")).alias("r")
+        linked = base.filter((F.col("source_table") == "linked") & (F.col("_value_norm") != "")).alias("l")
+        arm_pairs = (spark.table(config.arm_pair_table).where(F.col("status") == "active")
+                     .select(F.col("tfc_code").alias("_ap_tfc_code"), F.col("tfc_display_norm").alias("_ap_tfc_display"),
+                             F.col("cerner_code").alias("_ap_cerner_code"),
+                             F.col("cerner_display_norm").alias("_ap_cerner_display")).dropDuplicates().alias("ap"))
+        same_concept = ((F.col("r.measurement_concept_id") == F.col("l.measurement_concept_id"))
+                        & (F.col("r._unit_norm") == F.col("l._unit_norm")))
+        listed = F.col("ap._ap_tfc_code").isNotNull()
         pairs = raw.join(
             linked,
             (F.col("r.pathology_accession_id") == F.col("l.pathology_accession_id"))
-            & (F.col("r.measurement_concept_id") == F.col("l.measurement_concept_id"))
             & (F.col("r._value_norm") == F.col("l._value_norm"))
-            & (F.col("r._unit_norm") == F.col("l._unit_norm"))
             & (F.abs(F.datediff(F.col("r._result_dt"), F.col("l._result_dt"))) <= 1)
             & (F.col("r.person_projection_status") == "eligible")
             & (F.col("l.person_projection_status") == "eligible"),
             "inner",
+        ).join(
+            arm_pairs,
+            (F.col("ap._ap_tfc_code") == F.col("r.code"))
+            & (F.col("ap._ap_tfc_display") == _arm_pair_display(F.col("r.description")))
+            & (F.col("ap._ap_cerner_code") == F.col("l.code"))
+            & (F.col("ap._ap_cerner_display") == _arm_pair_display(F.col("l.description"))),
+            "left",
+        ).where(
+            F.coalesce(same_concept, F.lit(False)) | listed
         ).select(
             F.col("r.source_record_key").alias("raw_key"),
             F.col("l.source_record_key").alias("linked_key"),
             F.col("r.pathology_accession_id").alias("pathology_accession_id"),
+            F.when(F.coalesce(same_concept, F.lit(False)), F.lit("same_omop_value_unit_date_v1"))
+             .otherwise(F.lit("xarm_value_date_v1")).alias("pair_rule_id"),
             F.sha2(
                 F.concat_ws(
                     "|",
@@ -1747,14 +1861,14 @@ def build_result_equivalence_rows(spark, source_stage, report_rows, config: Pipe
         raw_count = pairs.groupBy("raw_key").count().withColumnRenamed("count", "raw_count")
         linked_count = pairs.groupBy("linked_key").count().withColumnRenamed("count", "linked_count")
         pairs = pairs.join(raw_count, "raw_key").join(linked_count, "linked_key").filter((F.col("raw_count") == 1) & (F.col("linked_count") == 1))
-        pair_map = pairs.select(F.col("raw_key").alias("source_record_key"), "canonical_result_id", F.lit("preferred").alias("representation_role"), F.lit(True).alias("preferred_result_ind")).unionByName(
-            pairs.select(F.col("linked_key").alias("source_record_key"), "canonical_result_id", F.lit("alternate").alias("representation_role"), F.lit(False).alias("preferred_result_ind"))
+        pair_map = pairs.select(F.col("raw_key").alias("source_record_key"), "canonical_result_id", F.lit("preferred").alias("representation_role"), F.lit(True).alias("preferred_result_ind"), "pair_rule_id").unionByName(
+            pairs.select(F.col("linked_key").alias("source_record_key"), "canonical_result_id", F.lit("alternate").alias("representation_role"), F.lit(False).alias("preferred_result_ind"), "pair_rule_id")
         )
 
     if pair_map is not None:
         base = base.join(pair_map, "source_record_key", "left")
     else:
-        base = base.withColumn("canonical_result_id", F.lit(None).cast("string")).withColumn("representation_role", F.lit(None).cast("string")).withColumn("preferred_result_ind", F.lit(None).cast("boolean"))
+        base = base.withColumn("canonical_result_id", F.lit(None).cast("string")).withColumn("representation_role", F.lit(None).cast("string")).withColumn("preferred_result_ind", F.lit(None).cast("boolean")).withColumn("pair_rule_id", F.lit(None).cast("string"))
     return (
         base.withColumn(
             "canonical_result_id",
@@ -1764,12 +1878,13 @@ def build_result_equivalence_rows(spark, source_stage, report_rows, config: Pipe
             ),
         )
         .withColumn("match_group_key", F.sha2(F.concat_ws("|", F.lit("result_match_group"), "pathology_accession_id", F.coalesce(F.col("measurement_concept_id").cast("string"), "code"), "_value_norm", "_unit_norm"), 256))
-        .withColumn("equivalence_rule_id", F.when(F.col("representation_role").isNotNull(), "same_omop_value_unit_date_v1").otherwise("unique_source_result_v1"))
+        .withColumn("equivalence_rule_id", F.coalesce(F.col("pair_rule_id"), F.lit("unique_source_result_v1")))  # PATH_XARM_20261128
         .withColumn("equivalence_confidence", F.when(F.col("representation_role").isNotNull(), 1.0).otherwise(1.0))
         .withColumn("representation_role", F.coalesce("representation_role", F.lit("unique")))
         .withColumn("preferred_result_ind", F.coalesce("preferred_result_ind", F.lit(True)))
         .withColumn("lifecycle_status", F.coalesce("lifecycle_status", F.lit("unknown")))
         .withColumn("is_current", F.coalesce("is_current", F.lit(True)))
+        .drop("pair_rule_id")
     )
 
 
@@ -2010,7 +2125,7 @@ def run_core(
 # stale reconciliation as run_core's last stage, fed from the persisted accession sources and reports.
 def run_result_equivalence_only(spark, config: PipelineConfig, parent_keys, record_keys=None) -> dict[str, int]:
     """Recompute map_pathology_result_equivalence for `parent_keys`. With raw/linked pairing off
-    (config.enable_result_equivalence False, the production setting) every row depends only on its own map_pathology row,
+    (config.enable_result_equivalence False; production runs with it True since PATH_XARM_20261128) every row depends only on its own map_pathology row,
     its parent's accession and its report version, so only `record_keys` are rewritten. With pairing on, every current
     accession of the parents is recomputed and stale rows inside them reconciled, exactly as run_core's last stage."""
     _, _, F, _ = _imports()

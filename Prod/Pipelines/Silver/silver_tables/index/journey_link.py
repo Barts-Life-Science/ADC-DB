@@ -1,6 +1,6 @@
-"""Silver index.journey_link: 2 dataset(s).
+"""Silver index.journey_link: 3 dataset(s).
 
-- datasets: spine_journey_link, _spine_journey_link_metadata
+- datasets: spine_journey_link, _spine_journey_link_metadata, _spine_journey_link_pregnancy (private)
 - moved verbatim from: 4_silver_care_pathways:718, 4_silver_care_pathways:738, 4_silver_care_pathways:756, 4_silver_care_pathways:763, 4_silver_care_pathways:792, 4_silver_care_pathways:822, 4_silver_care_pathways:925, 4_silver_care_pathways:933
 
 Generated once by INSR R3 (release INSR_20261029); edit this file directly from now on.
@@ -33,6 +33,30 @@ EVENT_GRAIN_COLUMNS = [
     "source_row_key", "source_coding_system", "source_code", "source_display", "record_status",
     "confidentiality_code", "vip_ind", "withheld_identity_ind", "loaded_at",
 ]
+
+
+# S8_JOURNEY_LINK_20261129: the pregnancy journey is staged once as a private MV and every link reads that table.
+# Built inline, _pregnancy_journey_canonical() is a ~1.2 MB optimised plan (PREGNANCY_DATES_V2 reuses Column
+# objects, so Spark inlines the boundary expressions at every reference). The link canonical inlined it three
+# times and both link MVs planned that 3.1 MB plan at once: 25-50 min of planning on green runs, and driver GC
+# that failed the S8_index update three times on 2026-11-29. Read from the stage, a link plan is ~1% the size.
+# The stage holds only the columns the links use; the values are exactly the canonical's.
+PREGNANCY_LINK_COLUMNS = [
+    "journey_key", "subject_key", "period_start", "period_end",
+    "source_system", "source_table", "source_row_id", "load_batch_id", "loaded_at",
+]
+
+
+@materialized_view(name=_n("journey_spine._journey_link_pregnancy"), private=True, refresh_policy="auto")
+def journey_link_pregnancy():
+    # Stage the pregnancy and trimester journeys (columns the links need) so link plans read a table, not the
+    # constructor's expression tree.
+    return _pregnancy_journey_canonical().select(*PREGNANCY_LINK_COLUMNS)
+
+
+def _staged_pregnancy_journeys():
+    """The pregnancy journeys as staged by journey_link_pregnancy (same rows and values as the canonical)."""
+    return spark.read.table(_n("journey_spine._journey_link_pregnancy"))
 
 
 def _event_feed_union():
@@ -107,7 +131,7 @@ JOURNEY_LINK_LIFECYCLE_COLUMNS = [
 def _journey_encounter_links():
     # Link a pregnancy journey to encounters for the same subject whose periods overlap the
     # journey.
-    j = _pregnancy_journey_canonical().alias("j")
+    j = _staged_pregnancy_journeys().alias("j")  # S8_JOURNEY_LINK_20261129
     e = _lifecycle_source_encounter().alias("e")
     member_end = F.coalesce(F.col("e.period_end"), F.col("e.period_start"))
     overlap = (
@@ -137,7 +161,7 @@ def _journey_encounter_links():
 def _journey_event_links():
     # Link a pregnancy journey to patient events for the same subject whose periods overlap the
     # journey.
-    j = _pregnancy_journey_canonical().alias("j")
+    j = _staged_pregnancy_journeys().alias("j")  # S8_JOURNEY_LINK_20261129
     # EIR_20261021_V1: event grain from the per-fact-table event feeds (the event index is retired).
     e = _event_feed_events().alias("e")
     member_end = F.coalesce(F.col("e.event_end_datetime"), F.col("e.event_datetime"))
@@ -289,7 +313,10 @@ WRAP_POLICY = frozenset()
 finalise(SPECS, VALUE_POLICIES, WRAP_POLICY)
 
 
-COMMENTS = {'_spine_journey_link_metadata': {'columns': {'activity_date': 'Primary-key component carried unchanged from '
+COMMENTS = {'_spine_journey_link_pregnancy': {'columns': {},
+                                   'table': 'S8_JOURNEY_LINK_20261129: private stage of the pregnancy and trimester journeys '
+                                            '(link columns only) read by spine_journey_link and its metadata.'},
+            '_spine_journey_link_metadata': {'columns': {'activity_date': 'Primary-key component carried unchanged from '
                                                                'the public parent; combine it with the '
                                                                "companion's other key columns when joining.",
                                               'activity_record_id': 'Native source identifier carried '

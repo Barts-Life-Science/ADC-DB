@@ -303,12 +303,74 @@ def _person_alias_selection(alias_type, pool_preference=None):
 
 PERSON_LIFECYCLE_FIELDS = [
     'load_batch_id',
+    # PERSON_PATIENT_V1: PERSON_PATIENT housekeeping fields, kept off the public row.
+    'pds_version_number',
+    'pds_last_sync_datetime',
+    'pds_sync_level_flag',
+    'last_event_update_datetime',
+    'last_atd_activity_datetime',
+    'person_patient_loaded_at',
 ]
 
 
 PERSON_RETIRED_COLUMNS = [
 
 ]
+
+
+# PERSON_PATIENT_V1: Millennium PERSON_PATIENT fields carried by bronze map_person (sex assigned at birth, interpreter need,
+# birth details, alerts, NHS Spine sync). gender_code stays the administrative sex/gender (SEX_CD), unchanged.
+def _person_patient_columns(s):
+    """PERSON_PATIENT_V1: the PERSON_PATIENT columns of the person projection. The public fields come first; the housekeeping
+    fields after them change daily, so they are listed in PERSON_LIFECYCLE_FIELDS and reach only the internal
+    _spine_person_metadata table (keeping ~66k extra people a week from looking changed to spine_person consumers)."""
+    return [
+        # Public spine_person fields.
+        s.birth_sex_cd.cast("string").alias('birth_sex_code'),
+        s.birth_sex_display.alias('birth_sex_display'),
+        s.interp_required_cd.cast("string").alias('interpreter_required_code'),
+        s.interp_required_display.alias('interpreter_required_display'),
+        s.interp_type_cd.cast("string").alias('interpreter_type_code'),
+        s.interp_type_display.alias('interpreter_type_display'),
+        s.written_format_cd.cast("string").alias('written_format_code'),
+        s.written_format_display.alias('written_format_display'),
+        s.contact_method_cd.cast("string").alias('contact_method_code'),
+        s.contact_method_display.alias('contact_method_display'),
+        s.callback_consent_cd.cast("string").alias('callback_consent_code'),
+        s.callback_consent_display.alias('callback_consent_display'),
+        s.contact_time.alias('contact_time'),
+        s.disease_alert_cd.cast("string").alias('disease_alert_code'),
+        s.disease_alert_display.alias('disease_alert_display'),
+        s.process_alert_cd.cast("string").alias('process_alert_code'),
+        s.process_alert_display.alias('process_alert_display'),
+        s.living_dependency_cd.cast("string").alias('living_dependency_code'),
+        s.living_dependency_display.alias('living_dependency_display'),
+        s.organ_donor_cd.cast("string").alias('organ_donor_code'),
+        s.organ_donor_display.alias('organ_donor_display'),
+        s.birth_multiple_cd.cast("string").alias('multiple_birth_code'),
+        s.birth_multiple_display.alias('multiple_birth_display'),
+        s.birth_order_cd.cast("string").alias('birth_order_code'),
+        s.birth_order_code_display.alias('birth_order_display'),
+        s.birth_order.alias('birth_order'),
+        s.birth_weight.alias('birth_weight'),
+        s.birth_weight_units_cd.cast("string").alias('birth_weight_unit_code'),
+        s.birth_weight_units_display.alias('birth_weight_unit_display'),
+        s.gest_age_at_birth.alias('gestational_age_at_birth_days'),
+        s.gest_age_method_cd.cast("string").alias('gestational_age_method_code'),
+        s.gest_age_method_display.alias('gestational_age_method_display'),
+        s.mother_identifier.alias('mother_identifier'),
+        s.mother_identifier_cd.cast("string").alias('mother_identifier_type_code'),
+        s.mother_identifier_type_display.alias('mother_identifier_type_display'),
+        s.birth_name.alias('birth_name'),
+        (s.prev_contact_ind == F.lit(1)).alias('previous_nhs_contact_ind'),
+        # Internal housekeeping fields (_spine_person_metadata only).
+        s.source_version_number.alias('pds_version_number'),
+        s.source_last_sync_dt_tm.alias('pds_last_sync_datetime'),
+        s.source_sync_level_flag.alias('pds_sync_level_flag'),
+        s.last_event_updt_dt_tm.alias('last_event_update_datetime'),
+        s.last_atd_activity_dt_tm.alias('last_atd_activity_datetime'),
+        s.person_patient_adc_updt.alias('person_patient_loaded_at'),
+    ]
 
 
 # contract v2: one canonical DataFrame feeds the research table and any internal metadata projection.
@@ -387,6 +449,7 @@ def _lifecycle_source_person():
             F.coalesce(F.col("mrn._alias_loaded_at"), s.ADC_UPDT),
             F.coalesce(F.col("nhs._alias_loaded_at"), s.ADC_UPDT),
         ).alias("loaded_at"),
+        *_person_patient_columns(s),  # PERSON_PATIENT_V1
     )
 
 

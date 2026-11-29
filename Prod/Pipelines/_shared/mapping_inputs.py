@@ -444,9 +444,12 @@ def arm__map_text_events__clinical_finding(s):
 
 
 def arm__map_radiology_event__imaging_exam(s):
-    """Bronze inputs from map_radiology_event for imaging_exam: verbatim from silver_journey_shared.py:2810 (_mill_radiology_exam_canonical_pregate)."""
+    """Bronze inputs from map_radiology_event for imaging_exam: the same exam code as silver's
+    _mill_radiology_exam_canonical_pregate. COREFIX_20261124 WS3: the exam code is EXAM_TYPE_CODE (parsed on class
+    234 only), else EXAM_CODE_FROM_REF (the reference exam's code, filled on every class), so report-document and
+    mdoc rows carry the exam code instead of their title."""
     s = s.alias("s")
-    source_code = _code_or_display(s.EXAM_TYPE_CODE, s.EVENT_TITLE_TEXT)
+    source_code = _code_or_display(F.coalesce(s.EXAM_TYPE_CODE, s.EXAM_CODE_FROM_REF), s.EVENT_TITLE_TEXT)
     return s.select(
         "*", (codeable_concept_json(
             coding_obj(F.lit("urn:cerner:radiology-exam"), source_code,

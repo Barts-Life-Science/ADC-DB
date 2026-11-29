@@ -35,6 +35,23 @@ CLINICAL_CANCER_TREATMENT_CYCLE_SELECT = [
     '`regimen_number` AS `regimen_number`',
     '`course_link_status` AS `course_link_status`',
     '`outcome_comments` AS `outcome_comments`',
+    '`treatment_intent_count` AS `treatment_intent_count`',  # IQEMO_SACT_V1
+    '`primary_treatment_intent_id` AS `primary_treatment_intent_id`',  # IQEMO_SACT_V1
+    '`primary_treatment_intent` AS `primary_treatment_intent`',  # IQEMO_SACT_V1
+    '`primary_treatment_intent_sact_code` AS `primary_treatment_intent_sact_code`',  # IQEMO_SACT_V1
+    '`palliative_intent_ind` AS `palliative_intent_ind`',  # IQEMO_SACT_V1
+    '`treatment_intents_json` AS `treatment_intents_json`',  # IQEMO_SACT_V1
+    '`performance_status_adult_id` AS `performance_status_adult_id`',  # IQEMO_SACT_V1
+    '`performance_status_adult` AS `performance_status_adult`',  # IQEMO_SACT_V1
+    '`performance_status_young_person_id` AS `performance_status_young_person_id`',  # IQEMO_SACT_V1
+    '`performance_status_young_person` AS `performance_status_young_person`',  # IQEMO_SACT_V1
+    '`cancellation_reason_id` AS `cancellation_reason_id`',  # IQEMO_SACT_V1
+    '`cancellation_reason` AS `cancellation_reason`',  # IQEMO_SACT_V1
+    '`cancellation_sact_change_code` AS `cancellation_sact_change_code`',  # IQEMO_SACT_V1
+    '`treatment_response` AS `treatment_response`',  # IQEMO_SACT_V1
+    '`case_type_id` AS `case_type_id`',  # IQEMO_SACT_V1
+    '`case_type` AS `case_type`',  # IQEMO_SACT_V1
+    '`line_of_treatment_display` AS `line_of_treatment_display`',  # IQEMO_SACT_V1
     '`source_table` AS `source_table`',
     '`source_row_id` AS `source_row_id`',
     '`chemotherapy_course_id` AS `chemotherapy_course_id`',
@@ -97,6 +114,23 @@ def gold_clinical_cancer_treatment_cycle():
         '`regimen_number` AS `regimen_number`',
         '`course_link_status` AS `course_link_status`',
         '`outcome_comments` AS `outcome_comments`',
+        '`treatment_intent_count` AS `treatment_intent_count`',  # IQEMO_SACT_V1
+        '`primary_treatment_intent_id` AS `primary_treatment_intent_id`',  # IQEMO_SACT_V1
+        '`primary_treatment_intent` AS `primary_treatment_intent`',  # IQEMO_SACT_V1
+        '`primary_treatment_intent_sact_code` AS `primary_treatment_intent_sact_code`',  # IQEMO_SACT_V1
+        '`palliative_intent_ind` AS `palliative_intent_ind`',  # IQEMO_SACT_V1
+        '`treatment_intents_json` AS `treatment_intents_json`',  # IQEMO_SACT_V1
+        '`performance_status_adult_id` AS `performance_status_adult_id`',  # IQEMO_SACT_V1
+        '`performance_status_adult` AS `performance_status_adult`',  # IQEMO_SACT_V1
+        '`performance_status_young_person_id` AS `performance_status_young_person_id`',  # IQEMO_SACT_V1
+        '`performance_status_young_person` AS `performance_status_young_person`',  # IQEMO_SACT_V1
+        '`cancellation_reason_id` AS `cancellation_reason_id`',  # IQEMO_SACT_V1
+        '`cancellation_reason` AS `cancellation_reason`',  # IQEMO_SACT_V1
+        '`cancellation_sact_change_code` AS `cancellation_sact_change_code`',  # IQEMO_SACT_V1
+        '`treatment_response` AS `treatment_response`',  # IQEMO_SACT_V1
+        '`case_type_id` AS `case_type_id`',  # IQEMO_SACT_V1
+        '`case_type` AS `case_type`',  # IQEMO_SACT_V1
+        '`line_of_treatment_display` AS `line_of_treatment_display`',  # IQEMO_SACT_V1
         '`source_table` AS `source_table`',
         '`source_row_id` AS `source_row_id`',
         '`chemotherapy_course_id` AS `chemotherapy_course_id`',
@@ -239,10 +273,31 @@ COMMENTS = {'_qc_clinical_cancer_treatment_cycle': {'columns': {'cancellation_da
                                               'columns are repaired or nulled, 1 rule(s) drop rows, 1 '
                                               'check(s) are advisory. Each rule states its reason in the '
                                               'pipeline notebook, and Lakeflow expectation metrics report '
-                                              'what every rule matched on each update. Coverage: iQemo holds '
-                                              'regimens, courses and cycles but no per-drug rows at source '
-                                              '(its only drug column is a G-CSF regimen drug id), so '
-                                              'chemotherapy is published at cycle grain without individual '
-                                              'agents; complete-through month per release: '
+                                              'what every rule matched on each update. Coverage: individual drugs given are in '
+                                              'clinical_cancer_drug_administration (IQEMO_SACT_V1); complete-through month per release: '
                                               '6_mgmt.data_quality.release_finding (finding_code '
                                               'F2_complete_through).'}}
+
+
+# IQEMO_SACT_V1: comments for the intent and decoded cycle columns (as in silver).
+for _entry in ('_qc_clinical_cancer_treatment_cycle', 'clinical_cancer_treatment_cycle'):
+    COMMENTS[_entry]['columns'].update({'cancellation_reason': 'iQemo cycle cancellation reason.',
+ 'cancellation_reason_id': 'iQemo cycle cancellation reason id.',
+ 'cancellation_sact_change_code': 'SACT planned-treatment-change code of the cancellation reason.',
+ 'case_type': 'iQemo case type description.',
+ 'case_type_id': 'iQemo case type id of the cycle.',
+ 'line_of_treatment_display': 'iQemo line of treatment description for line_of_treatment.',
+ 'palliative_intent_ind': 'iQemo palliative-intent flag of the primary intent.',
+ 'performance_status_adult': 'Adult performance status as held in iQemo (WHO/ECOG wording).',
+ 'performance_status_adult_id': 'iQemo adult performance status id recorded on the cycle.',
+ 'performance_status_young_person': 'Young-person performance status as held in iQemo.',
+ 'performance_status_young_person_id': 'iQemo young-person performance status id recorded on the cycle.',
+ 'primary_treatment_intent': 'Description of the primary treatment intent (for example Curative, Palliative, '
+                             'Adjuvant).',
+ 'primary_treatment_intent_id': 'iQemo TreatmentIntentID of the lowest-id intent of the cycle.',
+ 'primary_treatment_intent_sact_code': 'SACT v3 treatment intent code of the primary intent.',
+ 'treatment_intent_count': 'Number of treatment intents iQemo records for the cycle (0 when none); '
+                           'IQEMO_SACT_V1.',
+ 'treatment_intents_json': 'JSON list of every treatment intent of the cycle, ordered by id: id, intent id, '
+                           'description, SACT v3 code, palliative flag.',
+ 'treatment_response': 'iQemo treatment response description for treatment_response_id.'})

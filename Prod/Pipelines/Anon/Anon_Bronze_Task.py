@@ -95,6 +95,7 @@ REPLACE_BUILT_FEEDS = {
 ALL_FEEDS = [
     "neonatal_episode_narrative",
     "elective_access_comment",
+    "iqemo_patient_note",  # IQEMO_NOTES_FORMS_V1
     "endobase_exam",
     "order_comment",
     "pacs_report",

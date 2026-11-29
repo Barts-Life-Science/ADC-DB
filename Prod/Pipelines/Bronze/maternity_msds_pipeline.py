@@ -360,6 +360,9 @@ baby = dq_columns(
         "DISCHARGEDATETIMEBABYHSP",
     ],
 )
+# COREFIX_20261124 WS6: gestation at birth typed (MSDS GESTATIONLENGTHBIRTH is total days as text). Added after the
+# business columns so ROW_HASH (the row identity) does not change; NULL where the text is not an integer.
+baby = baby.withColumn("GESTATION_LENGTH_DAYS", F.expr("try_cast(trim(GESTATIONLENGTHBIRTH) AS INT)"))
 publish(baby, "map_maternity_baby_delivery")
 
 # COMMAND ----------
@@ -403,5 +406,4 @@ for _target in TARGET_TABLES:
 # 5. Verify the next weekly run against the measured S1 steady-state runtime.
 
 dbutils.notebook.exit(json.dumps({"result": "BUILT", "target": TARGET_SCHEMA, "target_schema": TARGET_SCHEMA}, sort_keys=True))
-
 

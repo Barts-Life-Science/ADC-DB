@@ -392,6 +392,9 @@ HUB_KEYS = {
 # cost_line_item 181,295,498/178,510,401; cc activity 328,215/255,979 (22% parent NULL, P7_L2489);
 # community activity 15,523,641/14,191,689 (rest NULL); coronary lesion and surgery follow-up 100%.
 FK_PAIRS = [
+    ("`4_prod`.gold.clinical_cancer_drug_administration", "cancer_treatment_cycle_key", "`4_prod`.gold.clinical_cancer_treatment_cycle", "cancer_treatment_cycle_key"),  # IQEMO_SACT_V1
+    ("`4_prod`.gold.clinical_cancer_drug_administration", "iqemo_course_id", "`4_prod`.gold.clinical_cancer_treatment", "iqemo_course_id"),  # IQEMO_SACT_V1
+    ("`4_prod`.gold.clinical_cancer_drug_dose_change", "cancer_drug_administration_key", "`4_prod`.gold.clinical_cancer_drug_administration", "cancer_drug_administration_key"),  # IQEMO_SACT_V1
     ("`4_prod`.gold.clinical_cancer_treatment_cycle", "iqemo_course_id", "`4_prod`.gold.clinical_cancer_treatment", "iqemo_course_id"),
     ("`4_prod`.gold.reference_gene_tested", "genomic_test_key", "`4_prod`.gold.clinical_genomic_test", "patient_event_key"),
     ("`4_prod`.gold.reference_elective_access_procedure", "elective_access_entry_key", "`4_prod`.gold.clinical_elective_access_entry", "patient_event_key"),

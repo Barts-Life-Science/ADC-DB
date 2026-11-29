@@ -24,6 +24,8 @@ dp = COLLECT
 
 # Clinical / cancer treatment cycle
 SRC_CANCER_TREATMENT_CYCLE = "4_prod.bronze.map_cancer_treatment_cycle"
+# IQEMO_SACT_V1: treatment intent and decoded cycle codes, 1:1 on (CHEMOTHERAPY_COURSE_ID, TREATMENT_CYCLE_ID).
+SRC_CANCER_TREATMENT_CYCLE_DETAIL = "4_prod.bronze.map_cancer_treatment_cycle_detail"
 
 
 CANCER_TREATMENT_CYCLE_LIFECYCLE_FIELDS = [
@@ -56,6 +58,13 @@ def _lifecycle_source_cancer_treatment_cycle():
         F.col("iqemo_chemotherapy_course_id").cast("bigint").alias("_cy_course")).agg(
         F.min(F.col("PERSON_ID").cast("bigint")).alias("_cy_lo"), F.max(F.col("PERSON_ID").cast("bigint")).alias("_cy_hi"))
     s = s.join(parent, s.CHEMOTHERAPY_COURSE_ID.cast("bigint") == F.col("_cy_course"), "left")
+    # IQEMO_SACT_V1: the detail table has one row per cycle key (asserted by its bronze MERGE key), so this left
+    # equi-join keeps the cycle grain.
+    # Every detail column is renamed _cd_<NAME> so nothing on the cycle side becomes ambiguous.
+    detail = read_source(SRC_CANCER_TREATMENT_CYCLE_DETAIL)
+    detail = detail.select(*[F.col(c).alias(f"_cd_{c}") for c in detail.columns])
+    s = s.join(detail, (s.CHEMOTHERAPY_COURSE_ID == F.col("_cd_CHEMOTHERAPY_COURSE_ID"))
+               & (s.TREATMENT_CYCLE_ID == F.col("_cd_TREATMENT_CYCLE_ID")), "left")
     row_key = F.concat_ws(":", s.CHEMOTHERAPY_COURSE_ID.cast("string"),
                           s.TREATMENT_CYCLE_ID.cast("string"))
     # contract v2: retain the composite SHA as cancer_treatment_cycle_key and publish the two native iQemo key components
@@ -79,6 +88,25 @@ def _lifecycle_source_cancer_treatment_cycle():
         s.REGIMEN_NUMBER.cast("string").alias("regimen_number"),
         s.MAP_CANCER_TREATMENT_LINK_STATUS.alias("course_link_status"),
         s.OutcomeComments.alias("outcome_comments"),
+        # IQEMO_SACT_V1 BEGIN: intent and decoded cycle codes from map_cancer_treatment_cycle_detail
+        F.coalesce(F.col("_cd_TREATMENT_INTENT_COUNT"), F.lit(0)).cast("int").alias("treatment_intent_count"),
+        F.col("_cd_PRIMARY_TREATMENT_INTENT_ID").cast("string").alias("primary_treatment_intent_id"),
+        F.col("_cd_PRIMARY_TREATMENT_INTENT_DESC").alias("primary_treatment_intent"),
+        F.col("_cd_PRIMARY_TREATMENT_INTENT_SACT3_CODE").alias("primary_treatment_intent_sact_code"),
+        F.col("_cd_PRIMARY_TREATMENT_INTENT_PALLIATIVE").alias("palliative_intent_ind"),
+        F.col("_cd_TREATMENT_INTENTS_JSON").alias("treatment_intents_json"),
+        F.col("_cd_PERFORMANCE_STATUS_ADULT_ID").cast("string").alias("performance_status_adult_id"),
+        F.col("_cd_PERFORMANCE_STATUS_ADULT_DESC").alias("performance_status_adult"),
+        F.col("_cd_PERFORMANCE_STATUS_YOUNG_PERSON_ID").cast("string").alias("performance_status_young_person_id"),
+        F.col("_cd_PERFORMANCE_STATUS_YOUNG_PERSON_DESC").alias("performance_status_young_person"),
+        F.col("_cd_CANCELLATION_REASON_ID").cast("string").alias("cancellation_reason_id"),
+        F.col("_cd_CANCELLATION_REASON_DESC").alias("cancellation_reason"),
+        F.col("_cd_CANCELLATION_PLANNED_TREATMENT_CHANGE_CODE").cast("string").alias("cancellation_sact_change_code"),
+        F.col("_cd_TREATMENT_RESPONSE_DESC").alias("treatment_response"),
+        F.col("_cd_CASE_TYPE_ID").cast("string").alias("case_type_id"),
+        F.col("_cd_CASE_TYPE_DESC").alias("case_type"),
+        F.col("_cd_LINE_OF_TREATMENT_DESC").alias("line_of_treatment_display"),
+        # IQEMO_SACT_V1 END
         F.lit("active").alias("record_status"),
         F.lit(SRC_CANCER_TREATMENT_CYCLE).alias("source_table"),
         row_key.alias("source_row_id"),
@@ -855,3 +883,23 @@ COMMENTS = {'_clinical_cancer_treatment_cycle_metadata': {'columns': {'activity_
                                                                           'cycle.'},
                                      'table': 'One iQemo chemotherapy cycle record linked to its parent '
                                               'treatment course, with recorded cycle timing.'}}
+
+
+# IQEMO_SACT_V1: comments for the intent and decoded cycle columns.
+COMMENTS['clinical_cancer_treatment_cycle']['columns'].update({'treatment_intent_count': 'Number of treatment intents iQemo records for the cycle (0 when none); IQEMO_SACT_V1.',
+    'primary_treatment_intent_id': 'iQemo TreatmentIntentID of the lowest-id intent of the cycle.',
+    'primary_treatment_intent': 'Description of the primary treatment intent (for example Curative, Palliative, Adjuvant).',
+    'primary_treatment_intent_sact_code': 'SACT v3 treatment intent code of the primary intent.',
+    'palliative_intent_ind': 'iQemo palliative-intent flag of the primary intent.',
+    'treatment_intents_json': 'JSON list of every treatment intent of the cycle, ordered by id: id, intent id, description, SACT v3 code, palliative flag.',
+    'performance_status_adult_id': 'iQemo adult performance status id recorded on the cycle.',
+    'performance_status_adult': 'Adult performance status as held in iQemo (WHO/ECOG wording).',
+    'performance_status_young_person_id': 'iQemo young-person performance status id recorded on the cycle.',
+    'performance_status_young_person': 'Young-person performance status as held in iQemo.',
+    'cancellation_reason_id': 'iQemo cycle cancellation reason id.',
+    'cancellation_reason': 'iQemo cycle cancellation reason.',
+    'cancellation_sact_change_code': 'SACT planned-treatment-change code of the cancellation reason.',
+    'treatment_response': 'iQemo treatment response description for treatment_response_id.',
+    'case_type_id': 'iQemo case type id of the cycle.',
+    'case_type': 'iQemo case type description.',
+    'line_of_treatment_display': 'iQemo line of treatment description for line_of_treatment.'})

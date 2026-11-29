@@ -55,34 +55,43 @@ def _pregnancy_journey_canonical():
     )
 
     expanded = base.withColumn("_trimester", F.explode(F.array(F.lit(1), F.lit(2), F.lit(3))))
-    raw_start = (
+    # S8_JOURNEY_LINK_20261129: the trimester boundaries are staged as columns (_tri_*), each referencing the one before
+    # by name, for the same reason as _with_pregnancy_period; the rules are unchanged.
+    nominal = expanded.select(
+        "*",
         F.when(F.col("_trimester") == 1, F.col("_period_start"))
         .when(F.col("_trimester") == 2, F.date_add("_period_start", 98).cast("timestamp"))
-        .otherwise(F.date_add("_period_start", 196).cast("timestamp"))
-    )
-    nominal_end = (
+        .otherwise(F.date_add("_period_start", 196).cast("timestamp")).alias("_tri_raw_start"),
         F.when(F.col("_trimester") == 1, F.date_add("_period_start", 97).cast("timestamp"))
         .when(F.col("_trimester") == 2, F.date_add("_period_start", 195).cast("timestamp"))
-        .otherwise(F.col("_period_end"))
+        .otherwise(F.col("_period_end")).alias("_tri_nominal_end"),
     )
-    child_start = F.when(
-        F.col("_period_end").isNull() | (raw_start <= F.col("_period_end")), raw_start
+    started = nominal.select(
+        "*",
+        F.when(F.col("_period_end").isNull() | (F.col("_tri_raw_start") <= F.col("_period_end")),
+               F.col("_tri_raw_start")).alias("_tri_start"),
     )
-    child_end = F.when(
-        child_start.isNotNull(),
-        F.when(F.col("_period_end").isNull(), nominal_end)
-        .otherwise(F.least(nominal_end, F.col("_period_end"))),
+    bounded = started.select(
+        "*",
+        F.when(
+            F.col("_tri_start").isNotNull(),
+            F.when(F.col("_period_end").isNull(), F.col("_tri_nominal_end"))
+            .otherwise(F.least(F.col("_tri_nominal_end"), F.col("_period_end"))),
+        ).alias("_tri_end"),
     )
+    child_start = F.col("_tri_start")
+    child_end = F.col("_tri_end")
     # PREGNANCY_DATES_V2: trimester boundaries derive from the pregnancy's, so they carry its bases; the fixed
     # 98-day ends of trimesters 1 and 2 are marked trimester_nominal unless the pregnancy end cut them short.
     child_start_basis = F.when(child_start.isNotNull(), F.col("_period_start_basis"))
     child_end_basis = (
         F.when(child_end.isNull(), F.lit(None).cast("string"))
-        .when((F.col("_trimester") < 3) & (F.col("_period_end").isNull() | (nominal_end <= F.col("_period_end"))),
+        .when((F.col("_trimester") < 3)
+              & (F.col("_period_end").isNull() | (F.col("_tri_nominal_end") <= F.col("_period_end"))),
               F.lit("trimester_nominal"))
         .otherwise(F.col("_period_end_basis"))
     )
-    child = expanded.select(
+    child = bounded.select(
         stable_id(
             "journey:pregnancy:trimester", F.col("_pregnancy_id"), F.col("_trimester")
         ).alias("journey_key"),
@@ -193,8 +202,27 @@ def _trust(basis, table):
     return rank
 
 
-def _pregnancy_period(lmp, edd, first_contact, first_appointment, discharge, last_birth, gestation_start):
-    """PREGNANCY_DATES_V2: (start, start_basis, end, end_basis) for one pregnancy.
+# S8_JOURNEY_LINK_20261129: each PREGNANCY_DATES_V2 intermediate is added as its own column, one stage at a time,
+# instead of being rebuilt from Column objects at every reference. Built that way the constructor's optimised plan was
+# ~1.2 MB (every use of anchored_start / end / start copied its whole expression tree), and every reader of the
+# pregnancy journey (S1 spine journey, S6 activity journey, S8 journey links) planned it. The rules and values are
+# unchanged: each stage below is exactly one expression of the former _pregnancy_period, in the same order.
+# Spark keeps a stage as its own projection when the next stage references it more than once, so each is planned once.
+PREGNANCY_PERIOD_INPUTS = ["_pp_lmp", "_pp_edd", "_pp_first_contact", "_pp_first_appointment", "_pp_discharge",
+                           "_pp_last_birth", "_pp_gestation_start"]
+
+
+def _days(later, earlier):
+    """Whole days from `earlier` to `later` (column names)."""
+    return F.datediff(F.col(later), F.col(earlier))
+
+
+def _with_pregnancy_period(frame):
+    """PREGNANCY_DATES_V2: add _period_start, _period_start_basis, _period_end, _period_end_basis to `frame`.
+
+    `frame` carries the inputs as PREGNANCY_PERIOD_INPUTS columns (LMP, EDD, first contact, first antenatal
+    appointment, maternity discharge, last birth, start implied by the latest plausible birth gestation); they and
+    every _pp_ working column are dropped from the result.
 
     1. Anchored start: LMP, else EDD - 280; replaced by the latest plausible birth minus its gestation when that
        exists and the LMP/EDD date is missing or more than 14 days away from it.
@@ -204,42 +232,90 @@ def _pregnancy_period(lmp, edd, first_contact, first_appointment, discharge, las
        308 days of it (accepted as-is when there is no end).
     4. Guard: a span still over 308 days, or negative, NULLs the boundary whose rule is less trusted.
     """
-    days = lambda later, earlier: F.datediff(later, earlier)
-    edd_start = F.date_sub(edd, PREGNANCY_NOMINAL_DAYS).cast("timestamp")
-    dated_start = F.coalesce(lmp, edd_start)
-    dated_basis = (F.when(lmp.isNotNull(), F.lit("last_menstrual_period"))
-                   .when(edd.isNotNull(), F.lit("expected_delivery_date_minus_280")))
-    contradicted = gestation_start.isNotNull() & (
-        dated_start.isNull() | (F.abs(days(dated_start, gestation_start)) > PREGNANCY_DATING_TOLERANCE_DAYS))
-    anchored_start = F.when(contradicted, gestation_start).otherwise(dated_start)
-    anchored_basis = F.when(contradicted, F.lit("birth_minus_gestation")).otherwise(dated_basis)
+    # Rule 1, dated start: LMP, else EDD - 280, with its basis.
+    dated = frame.select(
+        "*",
+        F.coalesce(F.col("_pp_lmp"), F.date_sub(F.col("_pp_edd"), PREGNANCY_NOMINAL_DAYS).cast("timestamp"))
+        .alias("_pp_dated_start"),
+        F.when(F.col("_pp_lmp").isNotNull(), F.lit("last_menstrual_period"))
+        .when(F.col("_pp_edd").isNotNull(), F.lit("expected_delivery_date_minus_280")).alias("_pp_dated_basis"),
+    )
+    # Rule 1, contradiction: a plausible birth gestation disagrees with (or replaces a missing) LMP/EDD dating.
+    contradicted = dated.select(
+        "*",
+        (F.col("_pp_gestation_start").isNotNull() & (
+            F.col("_pp_dated_start").isNull()
+            | (F.abs(_days("_pp_dated_start", "_pp_gestation_start")) > PREGNANCY_DATING_TOLERANCE_DAYS)))
+        .alias("_pp_contradicted"),
+    )
+    anchored = contradicted.select(
+        "*",
+        F.when(F.col("_pp_contradicted"), F.col("_pp_gestation_start")).otherwise(F.col("_pp_dated_start"))
+        .alias("_pp_anchored_start"),
+        F.when(F.col("_pp_contradicted"), F.lit("birth_minus_gestation")).otherwise(F.col("_pp_dated_basis"))
+        .alias("_pp_anchored_basis"),
+    )
 
     def within_window(boundary):
-        # The boundary falls 0-308 days after the anchored start (or there is no anchored start to test against).
-        span = days(boundary, anchored_start)
-        return boundary.isNotNull() & (anchored_start.isNull() | span.between(0, PREGNANCY_MAX_SPAN_DAYS))
+        """The boundary falls 0-308 days after the anchored start (or there is no anchored start to test against)."""
+        return F.col(boundary).isNotNull() & (
+            F.col("_pp_anchored_start").isNull()
+            | _days(boundary, "_pp_anchored_start").between(0, PREGNANCY_MAX_SPAN_DAYS))
 
-    end = (F.when(last_birth.isNotNull(), last_birth)
-           .when(within_window(discharge), discharge)
-           .when(within_window(edd), edd))
-    end_basis = (F.when(last_birth.isNotNull(), F.lit("last_birth"))
-                 .when(within_window(discharge), F.lit("maternity_service_discharge"))
-                 .when(within_window(edd), F.lit("expected_delivery_date")))
-
-    contact = F.coalesce(first_contact, first_appointment)
-    contact_basis = (F.when(first_contact.isNotNull(), F.lit("first_contact"))
-                     .when(first_appointment.isNotNull(), F.lit("first_antenatal_appointment")))
-    contact_ok = contact.isNotNull() & (end.isNull() | days(end, contact).between(0, PREGNANCY_MAX_SPAN_DAYS))
-    start = F.when(anchored_start.isNotNull(), anchored_start).when(contact_ok, contact)
-    start_basis = F.when(anchored_start.isNotNull(), anchored_basis).when(contact_ok, contact_basis)
-
-    span = days(end, start)
-    implausible = start.isNotNull() & end.isNotNull() & ((span > PREGNANCY_MAX_SPAN_DAYS) | (span < 0))
-    null_start = implausible & (_trust(start_basis, PREGNANCY_START_TRUST) <= _trust(end_basis, PREGNANCY_END_TRUST))
-    null_end = implausible & ~null_start
-    guarded = F.lit("nulled_span_guard")
-    return (F.when(~null_start, start), F.when(null_start, guarded).otherwise(start_basis),
-            F.when(~null_end, end), F.when(null_end, guarded).otherwise(end_basis))
+    windows = anchored.select(
+        "*",
+        within_window("_pp_discharge").alias("_pp_discharge_in_window"),
+        within_window("_pp_edd").alias("_pp_edd_in_window"),
+    )
+    # Rule 2, end: last birth, else an in-window discharge, else an in-window EDD.
+    ended = windows.select(
+        "*",
+        F.when(F.col("_pp_last_birth").isNotNull(), F.col("_pp_last_birth"))
+        .when(F.col("_pp_discharge_in_window"), F.col("_pp_discharge"))
+        .when(F.col("_pp_edd_in_window"), F.col("_pp_edd")).alias("_pp_end"),
+        F.when(F.col("_pp_last_birth").isNotNull(), F.lit("last_birth"))
+        .when(F.col("_pp_discharge_in_window"), F.lit("maternity_service_discharge"))
+        .when(F.col("_pp_edd_in_window"), F.lit("expected_delivery_date")).alias("_pp_end_basis"),
+        F.coalesce(F.col("_pp_first_contact"), F.col("_pp_first_appointment")).alias("_pp_contact"),
+        F.when(F.col("_pp_first_contact").isNotNull(), F.lit("first_contact"))
+        .when(F.col("_pp_first_appointment").isNotNull(), F.lit("first_antenatal_appointment"))
+        .alias("_pp_contact_basis"),
+    )
+    # Rule 3, start: the anchored start, else a contact date on or before the end and within 308 days of it.
+    contact_ok = ended.select(
+        "*",
+        (F.col("_pp_contact").isNotNull() & (
+            F.col("_pp_end").isNull() | _days("_pp_end", "_pp_contact").between(0, PREGNANCY_MAX_SPAN_DAYS)))
+        .alias("_pp_contact_ok"),
+    )
+    started = contact_ok.select(
+        "*",
+        F.when(F.col("_pp_anchored_start").isNotNull(), F.col("_pp_anchored_start"))
+        .when(F.col("_pp_contact_ok"), F.col("_pp_contact")).alias("_pp_start"),
+        F.when(F.col("_pp_anchored_start").isNotNull(), F.col("_pp_anchored_basis"))
+        .when(F.col("_pp_contact_ok"), F.col("_pp_contact_basis")).alias("_pp_start_basis"),
+    )
+    # Rule 4, span guard: an implausible span NULLs the less-trusted boundary (ties null the start).
+    spanned = started.select("*", _days("_pp_end", "_pp_start").alias("_pp_span"))
+    implausible = spanned.select(
+        "*",
+        (F.col("_pp_start").isNotNull() & F.col("_pp_end").isNotNull()
+         & ((F.col("_pp_span") > PREGNANCY_MAX_SPAN_DAYS) | (F.col("_pp_span") < 0))).alias("_pp_implausible"),
+    )
+    guarded = implausible.select(
+        "*",
+        (F.col("_pp_implausible") & (_trust(F.col("_pp_start_basis"), PREGNANCY_START_TRUST)
+                                     <= _trust(F.col("_pp_end_basis"), PREGNANCY_END_TRUST))).alias("_pp_null_start"),
+    ).select("*", (F.col("_pp_implausible") & ~F.col("_pp_null_start")).alias("_pp_null_end"))
+    span_guard = F.lit("nulled_span_guard")
+    working = [c for c in guarded.columns if c.startswith("_pp_")]
+    return guarded.select(
+        "*",
+        F.when(~F.col("_pp_null_start"), F.col("_pp_start")).alias("_period_start"),
+        F.when(F.col("_pp_null_start"), span_guard).otherwise(F.col("_pp_start_basis")).alias("_period_start_basis"),
+        F.when(~F.col("_pp_null_end"), F.col("_pp_end")).alias("_period_end"),
+        F.when(F.col("_pp_null_end"), span_guard).otherwise(F.col("_pp_end_basis")).alias("_period_end_basis"),
+    ).drop(*working)
 
 
 def _pregnancy_constructor_base():
@@ -275,10 +351,6 @@ def _pregnancy_constructor_base():
         SRC_MAT_PREGNANCY,
         source_row_id,
     )
-    start, start_basis, end, end_basis = _pregnancy_period(
-        p.LastMensPeriodDate, p.ExpectedDeliveryDate, p.PregnancyFirstContactDate, p.FirstAntenatalAPPTDate,
-        p.MaternityServiceDischargeDate, F.col("b._last_birth_datetime"), F.col("b._gestation_birth.start"),
-    )
     deleted = F.coalesce(p.SOURCE_DELETED_IND.cast("boolean"), F.lit(False))
     completed = p.MaternityServiceDischargeDate.isNotNull() | F.col("b._last_birth_datetime").isNotNull()
     status = (
@@ -294,20 +366,30 @@ def _pregnancy_constructor_base():
     )
     loaded_at = F.greatest(p.ADC_UPDT, F.col("b._birth_loaded_at"))
     # contract v2: publish the resolved pregnancy subject as native Millennium PERSON_ID
-    return joined.select(
+    # S8_JOURNEY_LINK_20261129: the period inputs are named columns here; _with_pregnancy_period adds the boundaries.
+    with_inputs = joined.select(
         p.Pregnancy_ID.cast("string").alias("_pregnancy_id"),
         skey.alias("_subject_key"),
         ssys.alias("_subject_id_system"),
         p.Person_ID.cast("bigint").alias("_person_id"),
-        start.alias("_period_start"),
-        end.alias("_period_end"),
-        start_basis.alias("_period_start_basis"),
-        end_basis.alias("_period_end_basis"),
         status.alias("_status_code"),
         F.col("b._pregnancy_outcome_code"),
         F.col("b._pregnancy_outcome_display"),
         source_update.alias("_source_update_timestamp"),
         loaded_at.alias("_loaded_at"),
+        p.LastMensPeriodDate.alias("_pp_lmp"),
+        p.ExpectedDeliveryDate.alias("_pp_edd"),
+        p.PregnancyFirstContactDate.alias("_pp_first_contact"),
+        p.FirstAntenatalAPPTDate.alias("_pp_first_appointment"),
+        p.MaternityServiceDischargeDate.alias("_pp_discharge"),
+        F.col("b._last_birth_datetime").alias("_pp_last_birth"),
+        F.col("b._gestation_birth.start").alias("_pp_gestation_start"),
+    )
+    return _with_pregnancy_period(with_inputs).select(
+        "_pregnancy_id", "_subject_key", "_subject_id_system", "_person_id",
+        "_period_start", "_period_end", "_period_start_basis", "_period_end_basis",
+        "_status_code", "_pregnancy_outcome_code", "_pregnancy_outcome_display",
+        "_source_update_timestamp", "_loaded_at",
     )
 
 

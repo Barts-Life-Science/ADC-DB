@@ -16,6 +16,7 @@ DOMAIN = "S4_forms"
 DATASETS = [
     "_clinical_form_config_census",
     "_clinical_form_grouped",
+    "_clinical_form_iqemo_grouped",
     "_clinical_form_metadata",
     "_clinical_form_parent_inputs",
     "_clinical_form_response_primitive",

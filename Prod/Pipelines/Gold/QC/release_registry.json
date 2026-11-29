@@ -2637,6 +2637,108 @@
    },
    {
     "date_class": null,
+    "kind": "numeric",
+    "name": "treatment_intent_count",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "primary_treatment_intent_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "primary_treatment_intent",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "primary_treatment_intent_sact_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "palliative_intent_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "treatment_intents_json",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "performance_status_adult_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "performance_status_adult",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "performance_status_young_person_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "performance_status_young_person",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancellation_reason_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancellation_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancellation_sact_change_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "treatment_response",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "case_type_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "case_type",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "line_of_treatment_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
     "kind": "string",
     "name": "source_table",
     "type": "STRING"
@@ -63815,5 +63917,951 @@
   "schema": "rbi",
   "snapshot": false,
   "table": "unit_cost_reference"
+ },
+ {
+  "arm": null,
+  "cadence_months": 2,
+  "columns": [
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancer_drug_administration_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "diary_entry_drug_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "diary_entry_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancer_treatment_cycle_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "chemotherapy_course_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "treatment_cycle_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "iqemo_course_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "cycle_day",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "iqemo_episode_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "subject_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "subject_id_system",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "person_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "identity_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "person_link_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": "schedule",
+    "kind": "date",
+    "name": "scheduled_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "schedule",
+    "kind": "date",
+    "name": "scheduled_end_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "arrived_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "left_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "appointment_cancelled_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "appointment_cancelled_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "appointment_cancellation_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "administration_status_code",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "administration_status_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "administered_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "administered_rule_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "administration_start_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "administration_end_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "outcome_recorded_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "checked_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "dispensed_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "schedule",
+    "kind": "date",
+    "name": "required_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_source_system",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_source_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_source_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_vtm_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_vpid",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_apid",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_bnf_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_category",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "clinical_trial_drug_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_snomed_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_snomed_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "drug_omop_concept_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_omop_concept_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_omop_concept_name",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_map_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_map_rule_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_map_version",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_map_candidates_json",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "prescribed_dose",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "prescribed_dose_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "calculated_dose",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "calculated_dose_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dose_unit_dmd_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dose_calculation",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "regimen_dose_cap",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "dose_changed_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cycle_event_drug_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "protocol_cycle_day",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "protocol_dose",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "protocol_dose_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "protocol_dose_cap",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "amount_given",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "volume_given_ml",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "total_volume_ml",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "infusion_rate",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "route_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "route_snomed_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "route_dmd_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "form_display",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "frequency_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "minimum_duration",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "maximum_duration",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "duration_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "duration_hours",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "duration_minutes",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "quantity",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "quantity_dispensed",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "not_dispensed_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dispensed_vpid",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "dispensed_product_count",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dispensed_products_json",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "not_given_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "partial_admin_reason_id",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "removal_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "removal_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "hold_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "on_hold_reason_text",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "drug_order",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "drug_group",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "treatment_stage",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "pre_chemo_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "take_out_day",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "time_of_day",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "batch_number",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "expiry_date_text",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "diluent_batch_number",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "diluent_expiry_date_text",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "comments",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "administration_comment",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "special_instructions",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "drug_line_cancelled_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "given_by_iqemo_user_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "given_second_iqemo_user_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "checked_by_iqemo_user_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "prescribed_by_iqemo_user_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "record_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "source_table",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "source_row_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": "load",
+    "kind": "date",
+    "name": "source_update_timestamp",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "load",
+    "kind": "date",
+    "name": "loaded_at",
+    "type": "TIMESTAMP"
+   }
+  ],
+  "fqn": "`4_prod`.gold.clinical_cancer_drug_administration",
+  "frozen": false,
+  "key": [
+   "cancer_drug_administration_key"
+  ],
+  "loaded": "loaded_at",
+  "logical": "journey_clinical.cancer_drug_administration",
+  "pairs": [],
+  "person_col": "person_id",
+  "primary_class": "event",
+  "primary_date": "scheduled_datetime",
+  "schema": "gold",
+  "snapshot": false,
+  "table": "clinical_cancer_drug_administration"
+ },
+ {
+  "arm": null,
+  "cadence_months": 2,
+  "columns": [
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancer_drug_dose_change_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "diary_entry_drug_dose_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancer_drug_administration_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "diary_entry_drug_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "diary_entry_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "cancer_treatment_cycle_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "chemotherapy_course_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "treatment_cycle_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "iqemo_course_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "subject_key",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "subject_id_system",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "person_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "identity_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "drug_source_code",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "prescribed_dose",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "prescribed_dose_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "calculated_dose",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "calculated_dose_unit",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "final_volume_ml",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "current_dose_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": "event",
+    "kind": "date",
+    "name": "changed_datetime",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "dose_change_reason_id",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dose_change_reason",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "manual_change_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "bool",
+    "name": "verbal_consent_ind",
+    "type": "BOOLEAN"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dose_message",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "dose_history_text",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "changed_by_iqemo_user_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "toxicity_assessment_item_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "toxicity_grade",
+    "type": "INT"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "patient_assessment_item_score_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "iqemo_pathology_result_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "pathology_test_value",
+    "type": "DECIMAL"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "patient_measurement_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "numeric",
+    "name": "cycle_action_id",
+    "type": "LONG"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "record_status",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "source_table",
+    "type": "STRING"
+   },
+   {
+    "date_class": null,
+    "kind": "string",
+    "name": "source_row_id",
+    "type": "STRING"
+   },
+   {
+    "date_class": "load",
+    "kind": "date",
+    "name": "source_update_timestamp",
+    "type": "TIMESTAMP"
+   },
+   {
+    "date_class": "load",
+    "kind": "date",
+    "name": "loaded_at",
+    "type": "TIMESTAMP"
+   }
+  ],
+  "fqn": "`4_prod`.gold.clinical_cancer_drug_dose_change",
+  "frozen": false,
+  "key": [
+   "cancer_drug_dose_change_key"
+  ],
+  "loaded": "loaded_at",
+  "logical": "journey_clinical.cancer_drug_dose_change",
+  "pairs": [],
+  "person_col": "person_id",
+  "primary_class": "event",
+  "primary_date": "changed_datetime",
+  "schema": "gold",
+  "snapshot": false,
+  "table": "clinical_cancer_drug_dose_change"
  }
 ]

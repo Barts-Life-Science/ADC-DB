@@ -12,6 +12,8 @@ from views import gold_tiers
 
 GOLD_MODULES = [
  "gold_tables.specialist.baby_delivery",
+ "gold_tables.specialist.cancer_drug_administration",
+ "gold_tables.specialist.cancer_drug_dose_change",
  "gold_tables.specialist.cancer_treatment",
  "gold_tables.specialist.cancer_treatment_cycle",
  "gold_tables.specialist.critical_care_activity",

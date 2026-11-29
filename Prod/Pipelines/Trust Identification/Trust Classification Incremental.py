@@ -79,6 +79,24 @@ POLICY_TBL = f"{CATALOG}.{TMP_SCHEMA}.trust_table_policy"
 ENC_ORG_TBL = f"{CATALOG}.{TMP_SCHEMA}.sw_enc_org_map"
 ENC_ORG_SOURCE_TABLE = "mill_encounter_org"
 HUB_TBL = f"{CATALOG}.{TMP_SCHEMA}.sw_mapping_hub"
+# TRUSTPERF_20261128: lookup keys a run already checked against the whole parent table without finding an
+# encounter, so later runs need not re-read the table for them (see backfill_with_miss_cache).
+HUB_MISS_TBL = f"{CATALOG}.{TMP_SCHEMA}.sw_mapping_hub_misses"
+# Where the run-scoped scratch tables of the hub lookups are written (dev proofs point this at 8_dev).
+HUB_SCRATCH_SCHEMA = f"{CATALOG}.{TMP_SCHEMA}"
+# Key types whose setup refresh maps from the change-feed rows instead of re-reading the parent (proven for
+# EVENT_ID, 2026-11-28), and whose demand backfill uses the miss cache.
+CDF_ROW_MAPPING_KEY_TYPES = {"EVENT_ID"}
+MISS_CACHE_KEY_TYPES = {"EVENT_ID"}
+# Delta operations whose data changes all appear in the change feed (or that change no data). Any other
+# operation between two refreshes (RESTORE, REPLACE, ...) breaks the chain and clears the miss cache.
+CDF_COMPLETE_OPERATIONS = {
+    "WRITE", "MERGE", "UPDATE", "DELETE", "OPTIMIZE", "VACUUM START", "VACUUM END",
+    "LIQUID TAGGING", "SET TBLPROPERTIES", "ADD COLUMNS", "CHANGE COLUMN",
+}
+HUB_MISS_RETENTION_DAYS = 45  # staged rows leave staging after 15 attempts, so older misses are never asked for
+HUB_CDF_WINDOW = {}         # key_type -> parent Delta version the setup refresh reached (None = unknown)
+HUB_MISS_CACHE_VALID = {}   # key_type -> True when the change-feed chain since the last refresh is unbroken
 CHANGED_ENC_TBL = f"{CATALOG}.{TMP_SCHEMA}.sw_changed_encounters"
 CONTROL_TBL = f"{CATALOG}.{TMP_SCHEMA}.incr_updt_trust_control"
 CLASSIFICATION_CONTROL_TBL = f"{CATALOG}.{TMP_SCHEMA}.trust_classification_control_v3"
@@ -452,6 +470,15 @@ def ensure_setup():
             ENCNTR_ID BIGINT,
             updated_at TIMESTAMP
         ) USING DELTA
+    """)
+    spark.sql(f"""
+        CREATE TABLE IF NOT EXISTS {HUB_MISS_TBL} (
+            key_type STRING,
+            key_id BIGINT,
+            checked_version BIGINT,
+            checked_at TIMESTAMP
+        ) USING DELTA
+        COMMENT 'TRUSTPERF_20261128: lookup keys checked against the whole parent table without an encounter'
     """)
     spark.sql(f"""
         CREATE TABLE IF NOT EXISTS {CHANGED_ENC_TBL} (
@@ -1077,14 +1104,48 @@ def merge_hub(source_df, key_type):
         .dropDuplicates(["key_type", "key_id"])
         .withColumn("updated_at", F.current_timestamp())
     )
-    merge_unique(
-        HUB_TBL,
-        source,
-        ["key_type", "key_id"],
-        ["ENCNTR_ID", "updated_at"],
-        source_is_unique=True,
-        compare_columns=["ENCNTR_ID"],
-    )
+    # TRUSTPERF_20261128 (A): merge_unique evaluates its source four times and serverless cannot cache, so
+    # write the lookup result once and merge from that copy (previously each pass re-scanned the parent).
+    scratch_fqn = materialize_scratch(source, f"hub_{key_type}")
+    try:
+        if scratch_fqn is not None:
+            source = spark.table(scratch_fqn)
+        merge_unique(
+            HUB_TBL,
+            source,
+            ["key_type", "key_id"],
+            ["ENCNTR_ID", "updated_at"],
+            source_is_unique=True,
+            compare_columns=["ENCNTR_ID"],
+        )
+    finally:
+        drop_scratch(scratch_fqn)
+
+
+def materialize_scratch(frame, label):
+    """Write `frame` once to a run-scoped scratch table and return its name; None in DRY_RUN (no writes).
+
+    TRUSTPERF_20261128. The table is registered in SCRATCH_TABLES so the end-of-run cleanup drops it even
+    when the caller fails before drop_scratch.
+    """
+    if DRY_RUN:
+        return None
+    safe_label = re.sub(r"[^A-Za-z0-9_]", "_", label)
+    fqn = f"{HUB_SCRATCH_SCHEMA}._trust_perf_{safe_label}_{RUN_TOKEN}_{uuid.uuid4().hex[:8]}"
+    SCRATCH_TABLES.append(fqn)
+    frame.write.format("delta").mode("overwrite").saveAsTable(fqn)
+    return fqn
+
+
+def drop_scratch(fqn):
+    """Drop a table made by materialize_scratch (no-op for None)."""
+    if not fqn:
+        return
+    try:
+        spark.sql(f"DROP TABLE IF EXISTS {fqn}")
+    finally:
+        if fqn in SCRATCH_TABLES:
+            SCRATCH_TABLES.remove(fqn)
 
 
 # TLA_PARENT_ARCHIVE_V1: a parent the classifier excluded as BHRUT never reaches raw, but its
@@ -1093,10 +1154,14 @@ def merge_hub(source_df, key_type):
 PARENT_ARCHIVE_SCHEMAS = [EXCLUDED_SCHEMA, "raw_excluded"]
 
 
-def parent_rows(table_name):
-    """Raw rows of a lookup parent table plus its archived exclusions, in raw's columns and types."""
+def parent_rows(table_name, base_rows=None):
+    """Raw rows of a lookup parent table plus its archived exclusions, in raw's columns and types.
+
+    TRUSTPERF_20261128: base_rows, when given, stands in for the raw table (for example its change-feed
+    rows); the exclusion archives are always added.
+    """
     raw = spark.table(f"{CATALOG}.{RAW_SCHEMA}.{table_name}")
-    rows = raw
+    rows = raw if base_rows is None else base_rows.select(*[F.col(f"`{f.name}`") for f in raw.schema.fields])
     for schema in PARENT_ARCHIVE_SCHEMAS:
         fqn = f"{CATALOG}.{schema}.{table_name}"
         if not table_exists(fqn):
@@ -1110,7 +1175,11 @@ def parent_rows(table_name):
     return rows
 
 
-def raw_lookup_mapping(key_type, needed_keys):
+def raw_lookup_mapping(key_type, needed_keys, base_rows=None):
+    """key_id -> ENCNTR_ID for the needed keys, from the best-ordered parent row (raw plus archives).
+
+    TRUSTPERF_20261128: base_rows replaces the raw table as the primary parent source (see parent_rows).
+    """
     source_table, source_key = LOOKUP_SPECS[key_type]
     source_fqn = f"{CATALOG}.{RAW_SCHEMA}.{source_table}"
     if not table_exists(source_fqn):
@@ -1119,7 +1188,9 @@ def raw_lookup_mapping(key_type, needed_keys):
     needed = needed_keys.select(F.col(key_type).alias("needed_key")).dropDuplicates()
     original_source_columns = table_columns(source_fqn)
     # COSTFIX_20261020: read only the parent files that can hold the needed keys.
-    parent = prune_parent_rows(parent_rows(source_table), source_fqn, source_key, needed, "needed_key")
+    parent = prune_parent_rows(
+        parent_rows(source_table, base_rows), source_fqn, source_key, needed, "needed_key"
+    )
     src = parent.alias("src").join(
         needed.alias("n"),
         F.col(f"src.{source_key}") == F.col("n.needed_key"),
@@ -1273,6 +1344,163 @@ def passthrough_decision(table_name, columns, force_passthrough=False):
     return False, None, routes
 
 
+# ---- TRUSTPERF_20261128 (B): demand backfill without re-reading the whole parent for known misses ----
+def known_hub_keys(key_type):
+    """Keys of one type that the hub maps to a real encounter, as a single column named key_type."""
+    return (
+        spark.table(HUB_TBL)
+        .filter((F.col("key_type") == key_type) & F.col("ENCNTR_ID").isNotNull())
+        .select(F.col("key_id").alias(key_type))
+    )
+
+
+def change_feed_is_complete(fqn, after_version, through_version):
+    """True when every commit in (after_version, through_version] is in the history and is an operation
+    whose data changes all reach the change feed. A missing commit or e.g. a RESTORE returns False."""
+    if through_version <= after_version:
+        return True
+    rows = (
+        spark.sql(f"DESCRIBE HISTORY {fqn}")
+        .filter((F.col("version") > after_version) & (F.col("version") <= through_version))
+        .select("version", "operation")
+        .collect()
+    )
+    seen = {int(row["version"]) for row in rows}
+    expected = set(range(int(after_version) + 1, int(through_version) + 1))
+    unknown = sorted({row["operation"] for row in rows} - CDF_COMPLETE_OPERATIONS)
+    if seen != expected or unknown:
+        print(f"{fqn}: change feed chain broken after v{after_version} (unknown ops {unknown}, "
+              f"missing versions {len(expected - seen)})")
+        return False
+    return True
+
+
+def clear_hub_misses(key_type):
+    """Forget every remembered miss of one key type, forcing whole-table lookups again."""
+    if DRY_RUN or not table_exists(HUB_MISS_TBL):
+        return
+    spark.sql(f"DELETE FROM {HUB_MISS_TBL} WHERE key_type = '{sql_string(key_type)}'")
+
+
+def note_hub_window(key_type, end_version, contiguous):
+    """Record how far the setup refresh read a parent's change feed, and whether the miss cache is still
+    trustworthy (the chain of refreshes since the misses were recorded is unbroken)."""
+    HUB_CDF_WINDOW[key_type] = end_version
+    HUB_MISS_CACHE_VALID[key_type] = bool(contiguous and end_version is not None)
+    if key_type not in MISS_CACHE_KEY_TYPES or DRY_RUN or not table_exists(HUB_MISS_TBL):
+        return
+    if not HUB_MISS_CACHE_VALID[key_type]:
+        print(f"{key_type}: miss cache cleared (change feed chain not proven)")
+        clear_hub_misses(key_type)
+        return
+    spark.sql(
+        f"DELETE FROM {HUB_MISS_TBL} WHERE key_type = '{sql_string(key_type)}' "
+        f"AND checked_at < current_timestamp() - INTERVAL {int(HUB_MISS_RETENTION_DAYS)} DAYS"
+    )
+
+
+def in_run_parent_changes(key_type):
+    """Parent rows changed since the setup refresh (this run's own merges), or None when unknown.
+
+    None also invalidates the miss cache for this run, because then changes since the last check cannot be
+    accounted for.
+    """
+    source_table, _ = LOOKUP_SPECS[key_type]
+    source_fqn = f"{CATALOG}.{RAW_SCHEMA}.{source_table}"
+    start = HUB_CDF_WINDOW.get(key_type)
+    if start is None:
+        return None
+    end = current_version(source_fqn)
+    if end <= start:
+        return spark.table(source_fqn).where(F.lit(False))
+    if not change_feed_is_complete(source_fqn, start, end):
+        note_hub_window(key_type, None, False)
+        return None
+    return (
+        spark.read.format("delta")
+        .option("readChangeFeed", "true")
+        .option("startingVersion", int(start) + 1)
+        .option("endingVersion", int(end))
+        .table(source_fqn)
+        .filter(F.col("_change_type").isin("insert", "update_postimage"))
+    )
+
+
+def record_hub_misses(key_type, keys_df, checked_version):
+    """Remember keys that the whole-table lookup did not map to an encounter."""
+    if DRY_RUN:
+        return
+    source = keys_df.select(
+        F.lit(key_type).alias("key_type"),
+        F.col(key_type).cast("long").alias("key_id"),
+        F.lit(int(checked_version)).cast("long").alias("checked_version"),
+        F.current_timestamp().alias("checked_at"),
+    ).dropDuplicates(["key_type", "key_id"])
+    (
+        DeltaTable.forName(spark, HUB_MISS_TBL).alias("t")
+        .merge(source.alias("s"), (F.col("t.key_type") == F.col("s.key_type")) & (F.col("t.key_id") == F.col("s.key_id")))
+        .whenMatchedUpdate(set={"checked_version": F.col("s.checked_version"), "checked_at": F.col("s.checked_at")})
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
+def backfill_with_miss_cache(key_type, missing):
+    """Demand backfill for a very large parent (clinical_event) that reads the whole table only for keys
+    nobody has checked yet. Same hub result as one whole-table lookup:
+
+    1. Parents changed during this run (change feed since the setup refresh) plus the exclusion archives.
+       Same-run parents and BHRUT parents archived this run are found here.
+    2. Keys still missing that an earlier run already checked against the whole table are skipped when the
+       change-feed chain since then is unbroken: any later parent row reached the hub through a setup
+       refresh or step 1, and the archives are re-read in step 1 every time.
+    3. Everything else gets the whole-table lookup, as before; keys it still cannot map are remembered.
+    """
+    source_table, _ = LOOKUP_SPECS[key_type]
+    source_fqn = f"{CATALOG}.{RAW_SCHEMA}.{source_table}"
+    if not table_exists(source_fqn):
+        return
+    keys_fqn = materialize_scratch(missing.dropDuplicates(), f"missing_{key_type}")
+    still_fqn = None
+    try:
+        keys = spark.table(keys_fqn) if keys_fqn else missing.dropDuplicates()
+
+        # Step 1: this run's parent changes plus the archives.
+        recent = in_run_parent_changes(key_type)
+        if recent is not None:
+            mapping = raw_lookup_mapping(key_type, keys, base_rows=recent)
+            if mapping is not None:
+                merge_hub(mapping, key_type)
+
+        # Step 2: drop keys found in step 1 and keys already checked against the whole table.
+        cache_usable = recent is not None and HUB_MISS_CACHE_VALID.get(key_type) and table_exists(HUB_MISS_TBL)
+        still = keys.join(known_hub_keys(key_type), key_type, "left_anti")
+        if cache_usable:
+            checked = (
+                spark.table(HUB_MISS_TBL)
+                .filter(F.col("key_type") == key_type)
+                .select(F.col("key_id").alias(key_type))
+            )
+            still = still.join(checked, key_type, "left_anti")
+        still_fqn = materialize_scratch(still, f"unchecked_{key_type}")
+        if still_fqn:
+            still = spark.table(still_fqn)
+        if still.limit(1).count() == 0:
+            return
+
+        # Step 3: the whole-table lookup, then remember what it could not map.
+        checked_version = current_version(source_fqn)
+        mapping = raw_lookup_mapping(key_type, still)
+        if mapping is not None:
+            merge_hub(mapping, key_type)
+        if cache_usable:
+            record_hub_misses(key_type, still.join(known_hub_keys(key_type), key_type, "left_anti"), checked_version)
+    finally:
+        drop_scratch(still_fqn)
+        drop_scratch(keys_fqn)
+# ---- end TRUSTPERF_20261128 (B) helpers ----
+
+
 def backfill_pending_lookups(table_name, staging, columns):
     if not BACKFILL_PENDING_LOOKUPS:
         return
@@ -1311,11 +1539,14 @@ def backfill_pending_lookups(table_name, staging, columns):
         ).filter(
             F.col(key_type).isNotNull() & (F.col(key_type) != 0)
         ).dropDuplicates()
-        current = spark.table(HUB_TBL).filter(F.col("key_type") == key_type).select(
-            F.col("key_id").alias(key_type)
-        )
+        # TRUSTPERF_20261128 (N): a hub row with a NULL encounter resolves nothing (build_resolved treats it
+        # as absent), so it must not stop the key being looked up again.
+        current = known_hub_keys(key_type)
         missing = needed.join(current, key_type, "left_anti")
         if missing.limit(1).count() == 0:
+            continue
+        if key_type in MISS_CACHE_KEY_TYPES:
+            backfill_with_miss_cache(key_type, missing)
             continue
         mapping = raw_lookup_mapping(key_type, missing)
         if mapping is not None:
@@ -1459,8 +1690,10 @@ def refresh_hub_from_cdf():
         last_version = get_checkpoint(fqn, checkpoint_key)
         if last_version is None:
             set_checkpoint(fqn, checkpoint_key, end_version)
+            note_hub_window(key_type, end_version, contiguous=False)  # TRUSTPERF_20261128
             continue
         if last_version >= end_version:
+            note_hub_window(key_type, end_version, contiguous=True)  # TRUSTPERF_20261128
             continue
 
         try:
@@ -1478,6 +1711,7 @@ def refresh_hub_from_cdf():
                 f"{int(last_version) + 1}..{end_version}; demand backfill remains enabled: "
                 f"{type(exc).__name__}: {exc}"
             )
+            note_hub_window(key_type, None, contiguous=False)  # TRUSTPERF_20261128
             continue
         window = Window.partitionBy(source_key).orderBy(
             F.col("_commit_version").desc(),
@@ -1510,10 +1744,20 @@ def refresh_hub_from_cdf():
             F.col(source_key).alias(key_type)
         ).dropDuplicates()
         if changed_keys.limit(1).count() > 0:
-            mapping = raw_lookup_mapping(key_type, changed_keys)
+            # TRUSTPERF_20261128 (C): the change feed already holds every changed parent row, so map from it
+            # (plus the archives) instead of re-reading the whole parent table for these keys.
+            base_rows = (
+                changes.filter(F.col("_change_type") != "delete")
+                if key_type in CDF_ROW_MAPPING_KEY_TYPES
+                else None
+            )
+            mapping = raw_lookup_mapping(key_type, changed_keys, base_rows=base_rows)
             if mapping is not None:
                 merge_hub(mapping, key_type)
         set_checkpoint(fqn, checkpoint_key, end_version)
+        note_hub_window(
+            key_type, end_version, contiguous=change_feed_is_complete(fqn, last_version, end_version)
+        )  # TRUSTPERF_20261128
 
 
 
@@ -1709,7 +1953,7 @@ def classification_candidates(table_name, staging_fqn, columns, keys):
             )
             parts.append(
                 staging.join(
-                    F.broadcast(changed_keys),
+                    changed_keys,  # TRUSTPERF_20261128: no forced broadcast; a hub refresh can touch 100M+ keys
                     lookup_key_column(table_name, column_map, key_type)
                     == F.col("_changed_key"),
                     "left_semi",

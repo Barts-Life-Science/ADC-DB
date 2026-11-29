@@ -42,11 +42,12 @@ PROC_TABLES = ("map_procedure", "map_implant_details", "map_theatre_case_procedu
                "map_critical_care_procedure")
 FINDING_TABLES = ("map_coded_events", "map_nomen_events", "map_date_events", "map_text_events")
 B = "_r1_bridge"
+VERDICTS = ("3_lookup.omop.mapping_llm_verdict",)   # COREFIX_20261124 WS1: input of the guarded lanes
 LANES = {lane.lane_id: lane for lane in (
     Lane("condition", "condition", "condition", "bridge",
          (B, "_r1_in__s3_meta_type", "_r1_in__s3_meta_similarity", "_r1_in__s3_meta_candidates"),
          ("map_diagnosis", "map_problem", "map_maternity_diagnosis"),
-         input_maps=("3_lookup.omop.icd10_snomed_map", "3_lookup.omop.s3_vocab_maps_to") + CONCEPT + RF2,
+         input_maps=("3_lookup.omop.icd10_snomed_map", "3_lookup.omop.s3_vocab_maps_to") + CONCEPT + RF2 + VERDICTS,
          extras=("condition_legacy_snomed_code", "condition_omop_map_rule_id", "condition_omop_map_version"),
          allow_split=True),
     Lane("fhx_condition", "family_history", "condition", "bridge",
@@ -56,7 +57,7 @@ LANES = {lane.lane_id: lane for lane in (
     Lane("procedure", "procedure", "procedure", "bridge",
          (B, "_r1_in_source_object", "_r1_in__s3_meta_type", "_r1_in__s3_meta_similarity", "_r1_in__s3_meta_candidates"),
          PROC_TABLES, input_maps=("3_lookup.omop.opcs4_snomed_map", "3_lookup.omop.endobase_exam_type_snomed_map",
-                                  "3_lookup.omop.procedure_text_snomed_map") + CONCEPT + RF2,
+                                  "3_lookup.omop.procedure_text_snomed_map") + CONCEPT + RF2 + VERDICTS,
          extras=("procedure_legacy_snomed_code",), allow_split=True),
     Lane("procedure_device", "procedure", "device", "direct",
          ("_r1_in_device_code", "_r1_in_device_display", "_r1_in__device_snomed_code", "_r1_in__device_mapping_layer",
@@ -68,11 +69,12 @@ LANES = {lane.lane_id: lane for lane in (
          ("_r1_in_source_code", "_r1_in_value_text", "_r1_in_value_concept_display", "_r1_in__result_snomed_code",
           "_r1_in__result_snomed_display", "_r1_in__result_omop_code", "_r1_in__result_confidence_tier"),
          ("map_pathology",), input_maps=("3_lookup.omop.tier_lane_rescore",) + CONCEPT),
-    Lane("vital", "vital_sign", "vital", "bridge", (B,), ("map_numeric_events",),
+    Lane("vital", "vital_sign", "vital", "bridge", (B,), ("map_numeric_events", "map_iqemo_patient_measurement"),
          ("_clinical_registry_observations", "_clinical_promoted_vital_sign_primitive"),
          input_maps=("3_lookup.omop.s3_vocab_maps_to",) + CONCEPT,
          extras=("vital_omop_map_rule_id", "vital_omop_map_version")),
-    Lane("vital_unit", "vital_sign", "unit", "direct", ("_r1_in_unit_source_value",), ("map_numeric_events",),
+    Lane("vital_unit", "vital_sign", "unit", "direct", ("_r1_in_unit_source_value",),
+         ("map_numeric_events", "map_iqemo_patient_measurement"),
          ("_clinical_registry_observations", "_clinical_promoted_vital_sign_primitive"),
          input_maps=("3_lookup.omop.vital_unit_ucum_map",)),
     Lane("vital_method", "vital_sign", "method", "direct", ("_r1_in_method_display",), ("map_numeric_events",),
@@ -84,7 +86,7 @@ LANES = {lane.lane_id: lane for lane in (
     Lane("vital_interpretation", "vital_sign", "interpretation", "direct", ("_r1_in_interpretation_display",),
          ("map_numeric_events",), ("_clinical_registry_observations", "_clinical_promoted_vital_sign_primitive"),
          input_maps=("3_lookup.omop.measurement_context_snomed_map",)),
-    Lane("score", "clinical_score", "score", "bridge", (B,), ("map_numeric_events",),
+    Lane("score", "clinical_score", "score", "bridge", (B,), ("map_numeric_events", "map_iqemo_toxicity_grade"),
          ("_clinical_promoted_clinical_score_primitive",),
          input_maps=("3_lookup.omop.insr_lane_score_event",) + CONCEPT),
     Lane("med_admin", "medication_admin", "medication", "bridge",
@@ -112,7 +114,7 @@ LANES = {lane.lane_id: lane for lane in (
          (B, "_r1_in_source_code", "_r1_in_source_display", "_r1_in_source_coding_system"),
          ("map_radiology_event", "map_pacs_examination"),
          input_maps=("3_lookup.trud.nicip_snomed_map", "3_lookup.omop.imaging_exam_name_nicip_map",
-                     "3_lookup.omop.imaging_local_code_map", "3_lookup.omop.concept_relationship") + CONCEPT,
+                     "3_lookup.omop.imaging_local_code_map", "3_lookup.omop.concept_relationship") + CONCEPT + VERDICTS,
          extras=("exam_legacy_snomed_code", "body_site_snomed_code", "body_site_snomed_display",
                  "body_site_snomed_method")),
     Lane("allergy_substance", "allergy_intolerance", "substance", "bridge", (B, "_r1_in_source_display"),
@@ -120,18 +122,20 @@ LANES = {lane.lane_id: lane for lane in (
          + CONCEPT, extras=("substance_omop_map_rule_id", "substance_omop_map_version")),
     Lane("cancer_drug", "cancer_treatment", "drug", "bridge", (B,), ("map_cancer_treatment",), input_maps=CONCEPT),
     Lane("stage_diagnosis", "condition_stage", "stage_diagnosis", "bridge", (B,),
-         ("map_aria_diagnosis_staging", "map_cancer_stage_mill"),
-         input_maps=("3_lookup.omop.icd10_snomed_map", "3_lookup.omop.s3_vocab_maps_to") + CONCEPT + RF2,
+         ("map_aria_diagnosis_staging", "map_cancer_stage_mill", "map_iqemo_diagnosis_staging"),
+         # SCORE_SNOMED_20261128: + the Opus-verified ARIA adverse-event term map (mapping_chain step after the relabel).
+         input_maps=("3_lookup.omop.icd10_snomed_map", "3_lookup.omop.s3_vocab_maps_to",
+                     "3_lookup.omop.aria_adverse_event_snomed_map") + CONCEPT + RF2 + VERDICTS,
          extras=("stage_diagnosis_legacy_snomed_code",)),
     Lane("stage_group", "condition_stage", "stage_group", "direct", ("_r1_in_stage_of_disease",),
-         ("map_aria_diagnosis_staging", "map_cancer_stage_mill"),
+         ("map_aria_diagnosis_staging", "map_cancer_stage_mill", "map_iqemo_diagnosis_staging"),
          input_maps=("3_lookup.omop.stage_group_snomed_map",) + CONCEPT),
     Lane("device", "device", "device", "bridge", (B,), ("mediconnect_device",),
          input_maps=("3_lookup.omop.tier_lane_rescore",) + CONCEPT),
     Lane("complaint", "presenting_complaint", "complaint", "direct",
          ("_r1_in_source_coding_system", "_r1_in_source_code", "_r1_in_source_display", "_r1_in_source_object",
           "_r1_in_complaint_text_normalised"), ("map_encounter", "map_nomen_events", "map_text_events"),
-         input_maps=("3_lookup.omop.ecds_chief_complaint_map", "3_lookup.omop.complaint_text_snomed_map"),
+         input_maps=("3_lookup.omop.ecds_chief_complaint_map", "3_lookup.omop.complaint_text_snomed_map") + VERDICTS,
          allow_split=True),
     Lane("specimen_type", "specimen", "specimen_type", "bridge", (B, "_r1_in__specimen_type_lookup_key"), (),
          ("_events_pathology_accession_identity",), input_maps=("3_lookup.omop.specimen_type_snomed_map",)),
@@ -261,7 +265,9 @@ def resolve(inputs, lane_id):
         *[F.col(f"{lane.axis}_{n}").cast(t).alias(n) for n, t in M.AXIS_FIELDS],
         (F.to_json(F.struct(*[F.col(c) for c in extras])) if extras else F.lit(None).cast("string")).alias("extras_json"),
         F.col("_s3d_split_identity").alias("component_identity"))
-    return status_guard(concept_guard(resolved, lane_id), lane_id)
+    # COREFIX_20261124: verification guard (WS1), UK display per concept (WS2), no names as codes (WS4).
+    guarded = status_guard(concept_guard(resolved, lane_id), lane_id)
+    return published_source_code(concept_display(verification_guard(guarded, lane_id), lane_id), lane_id)
 
 
 # ==== COMPLAINT_PICKLIST_TEXT_V1: free-text ED complaints that are an ECDS picklist term (Ben, 2026-11-09) ====
@@ -293,6 +299,10 @@ PICKLIST_TEXT_SEPARATORS = r"[^\p{L}\p{N}]+"
 # (mapping_resolver.trigger_hashes), so the next run re-resolves that lane, and only that lane, in full once; its
 # changed keys then reach bronze through the normal backfill. Lanes absent here keep their trigger unchanged.
 LANE_RULE_VERSIONS = {COMPLAINT_PICKLIST_LANE: COMPLAINT_PICKLIST_RULE_VERSION}
+# COREFIX_20261124: every lane re-resolves once in full under the new last steps of resolve(); on that run a key whose
+# displays change counts as changed (mapping_resolver.display_refresh), so the UK display reaches bronze (WS2).
+for _lane_id in LANES:
+    LANE_RULE_VERSIONS[_lane_id] = "+".join(v for v in (LANE_RULE_VERSIONS.get(_lane_id), "COREFIX_20261124_V1") if v)
 
 
 def picklist_text_key(text):
@@ -618,6 +628,146 @@ def status_guard(df, lane_id):
                           .otherwise(F.col("map_status_reason")))
               .withColumn("map_status", F.when(no_code, F.lit("no_candidate")).otherwise(F.col("map_status"))))
 
+# ==== COREFIX_20261124: three last steps of resolve() (Ben, 2026-11-24) ====
+# WS1  verification_guard: no similarity pick reaches a published map unverified. In the procedure, exam,
+#      complaint, condition and stage_diagnosis lanes a row chosen by cosine (an embedding proposal, an embedding
+#      roll-up, or a TRUD/NICIP "closest" pick among several targets) keeps its target only when
+#      3_lookup.omop.mapping_llm_verdict holds an Opus verdict accepting that (lane, map_key, target). Otherwise the
+#      row is held: no code, map_status unverified_held, the proposed target named in map_status_reason, and method,
+#      rule, cosine and candidate set kept so the weekly mapping_verify_increment task can verify it.
+# WS2  concept_display: one display per SNOMED concept. snomed_display (and target_display on a SNOMED target) is the
+#      UK preferred term from the RF2 table the concept guard already reads, whatever rule produced the code.
+# WS4  published_source_code: a code column never holds a name. Where an arm had no usable code it keys the lane on
+#      the display (mapping_inputs._code_or_display, unchanged, so map keys and lookups do not move); the published
+#      source_code is then NULL and the name stays in source_display.
+COREFIX_RULE_VERSION = "COREFIX_20261124_V1"
+VERDICT_TABLE = "3_lookup.omop.mapping_llm_verdict"
+VERIFIED_DECISIONS = ("accept", "choose", "rollup")
+GUARDED_LANES = ("procedure", "exam", "complaint", "condition", "stage_diagnosis")
+UNVERIFIED_STATUS = "unverified_held"
+UNVERIFIED_REASON_PREFIX = "unverified_held:"
+# Code systems an arm fills through _code_or_display, with the shape a real code of that system has. A source_code
+# equal to its own display that does not have that shape is a name standing in for a missing code. For local
+# systems a real code has no whitespace (Millennium/Sectra/Endobase codes are single tokens).
+CODE_SHAPES = {
+    "http://hl7.org/fhir/sid/icd-10": r"^[A-Z][0-9]{2}(\.?[0-9X]{1,2})?[DA]?$",
+    "http://fhir.hl7.org.uk/CodeSystem/OPCS-4": r"^[A-Z][0-9]{2}(\.?[0-9]{1,2})?$",
+    SNOMED_SYSTEM: SCTID_SHAPE,
+    "urn:omop:concept_id": r"^[0-9]+$",
+    "urn:cerner:nomenclature": r"^\S+$",
+    "urn:cerner:surginet:procedure": r"^\S+$",
+    "urn:barts:endobase:exam-type": r"^\S+$",
+    "urn:cerner:radiology-exam": r"^\S+$",
+    "urn:sectra:examination-code": r"^\S+$",
+    "urn:barts:sact:drug-token": r"^\S+$",
+}
+assert all(COREFIX_RULE_VERSION in v.split("+") for v in LANE_RULE_VERSIONS.values()), "lane rule versions out of step"
+NAME_AS_CODE_LANES = ("condition", "fhx_condition", "procedure", "exam", "allergy_substance", "cancer_drug",
+                      "stage_diagnosis")
+
+
+def needs_verification(map_method, map_rule_id):
+    """True for a row chosen by similarity: an embedding proposal, an embedding roll-up (rule rollup:...) or a
+    TRUD/NICIP closest pick (rule containing ':closest'). The pure twin of _needs_verification_col."""
+    rule = map_rule_id or ""
+    return (map_method == "embedding_proposed" or (map_method == "ancestor_rollup" and rule.startswith("rollup:"))
+            or ":closest" in rule)
+
+
+def _needs_verification_col():
+    """needs_verification as a Spark column over the resolved row."""
+    rule = F.coalesce(F.col("map_rule_id"), F.lit(""))
+    return ((F.col("map_method") == "embedding_proposed")
+            | ((F.col("map_method") == "ancestor_rollup") & rule.startswith("rollup:"))
+            | rule.contains(":closest"))
+
+
+def verification_guard(df, lane_id):
+    """Resolved rows -> the same rows with every unverified similarity pick held (see the section header).
+    Lanes outside GUARDED_LANES pass through unchanged."""
+    import mapping_chain as C
+    if lane_id not in GUARDED_LANES:
+        return df
+    verdicts = (C.read_source(VERDICT_TABLE)
+                .where((F.col("lane_id") == lane_id) & F.col("decision").isin(*VERIFIED_DECISIONS))
+                .select(F.col("map_key").alias("_v_key"), F.col("target_code").alias("_v_target"))
+                .distinct().withColumn("_v_ok", F.lit(True)))
+    out = df.join(verdicts, (F.col("map_key") == F.col("_v_key")) & (F.col("target_code") == F.col("_v_target")),
+                  "left")
+    has_code = F.col("target_code").isNotNull() | F.col("snomed_code").isNotNull()
+    held = _needs_verification_col() & has_code & F.col("_v_ok").isNull()
+    proposed = F.coalesce(F.col("target_code"), F.col("snomed_code"))
+    fields = {
+        "snomed_code": None, "snomed_display": None, "omop_concept_id": None,
+        "target_system": None, "target_code": None, "target_display": None,
+        "map_status": F.lit(UNVERIFIED_STATUS),
+        "map_status_reason": F.concat(F.lit(UNVERIFIED_REASON_PREFIX), proposed),
+    }
+    types = dict(M.AXIS_FIELDS)
+    cols = []
+    for c in df.columns:
+        if c in fields:
+            value = F.lit(None) if fields[c] is None else fields[c]
+            cols.append(F.when(held, value.cast(types[c])).otherwise(F.col(c)).alias(c))
+        else:
+            cols.append(F.col(c))
+    return out.select(*cols)
+
+
+def _uk_preferred_terms(codes):
+    """One row per distinct SNOMED concept code in `codes` (column _p_code): _p_term, its UK preferred term (RF2
+    TYP 1, current description first), read from the RF2 table semi-joined to the lane's own codes."""
+    import mapping_chain as C
+    from pyspark.sql import Window
+    rank = Window.partitionBy("_p_code").orderBy(F.col("TUISTAT").asc_nulls_last(), F.col("TUI").asc())
+    return (C.read_source(RF2_SCT).where(F.col("TYP") == 1)
+            .select(F.col("CUI").cast("string").alias("_p_code"), "TUISTAT", "TUI", F.col("TERM").alias("_p_term"))
+            .join(codes, "_p_code", "left_semi")
+            .withColumn("_p_rn", F.row_number().over(rank)).where("_p_rn = 1").select("_p_code", "_p_term"))
+
+
+def concept_display(df, lane_id):
+    """Resolved rows -> snomed_display (and target_display on a SNOMED target) set to the concept's UK preferred
+    term where RF2 has one; other displays are unchanged. lane_id is kept for symmetry with the other guards."""
+    snomed_target = F.coalesce(F.col("target_system") == F.lit(SNOMED_SYSTEM), F.lit(False))
+    codes = (df.select(F.col("snomed_code").alias("_p_code"))
+             .unionByName(df.where(snomed_target).select(F.col("target_code").alias("_p_code")))
+             .where(F.col("_p_code").isNotNull()).distinct())
+    terms = _uk_preferred_terms(codes)
+    s_terms = terms.select(F.col("_p_code").alias("_ps_code"), F.col("_p_term").alias("_ps_term"))
+    t_terms = terms.select(F.col("_p_code").alias("_pt_code"), F.col("_p_term").alias("_pt_term"))
+    out = (df.join(s_terms, F.col("snomed_code") == F.col("_ps_code"), "left")
+             .join(t_terms, snomed_target & (F.col("target_code") == F.col("_pt_code")), "left"))
+    fields = {"snomed_display": F.coalesce(F.col("_ps_term"), F.col("snomed_display")),
+              "target_display": F.when(snomed_target, F.coalesce(F.col("_pt_term"), F.col("target_display")))
+                                 .otherwise(F.col("target_display"))}
+    return out.select(*[fields[c].alias(c) if c in fields else F.col(c) for c in df.columns])
+
+
+def is_name_as_code(source_system, source_code, source_display):
+    """True when source_code is the display standing in for a missing code (the pure twin of
+    published_source_code's test): equal to the trimmed display and not shaped like a code of its system."""
+    shape = CODE_SHAPES.get(source_system)
+    if shape is None or source_code is None or source_display is None:
+        return False
+    return source_code == source_display.strip() and re.match(shape, source_code) is None
+
+
+def published_source_code(df, lane_id):
+    """Resolved rows -> source_code NULL where it is a name standing in for a missing code (lanes whose arms use
+    _code_or_display only); the name stays in source_display."""
+    if lane_id not in NAME_AS_CODE_LANES:
+        return df
+    # Column.rlike takes the pattern as given (a SQL string literal would unescape \. and \S); NULL outside the
+    # listed systems.
+    code_shaped = F.coalesce(*[F.when(F.col("source_system") == F.lit(system), F.col("source_code").rlike(rx))
+                               for system, rx in CODE_SHAPES.items()])
+    stand_in = (code_shaped.isNotNull() & (F.col("source_code") == F.trim(F.col("source_display")))
+                & ~code_shaped)
+    return df.withColumn("source_code", F.when(F.coalesce(stand_in, F.lit(False)), F.lit(None).cast("string"))
+                         .otherwise(F.col("source_code")))
+
+
 # Row keys of the bronze targets (MERGE key of the post-landing attach); verified unique by tools/inventory.py --write.
 # Copied from release/inventory.json["row_keys"] (Task 2 Step 5 corrected map_coded_events and map_maternity_diagnosis).
 ROW_KEYS = {
@@ -647,4 +797,8 @@ ROW_KEYS = {
     "map_allergy": ["ALLERGY_INSTANCE_ID"],
     "map_cancer_treatment": ["TREATMENT_KEY"],
     "map_cancer_stage_mill": ["STAGE_KEY"],
+    # IQEMO_CLINICAL_V1: the three iQemo arms published by cancer_pipeline (cancer_iqemo_clinical)
+    "map_iqemo_diagnosis_staging": ["DIAGNOSIS_STAGING_KEY"],
+    "map_iqemo_patient_measurement": ["MEASUREMENT_KEY"],
+    "map_iqemo_toxicity_grade": ["TOXICITY_GRADE_KEY"],
 }

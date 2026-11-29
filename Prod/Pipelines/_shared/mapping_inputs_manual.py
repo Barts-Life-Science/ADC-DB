@@ -67,6 +67,65 @@ def arm__map_text_events__presenting_complaint(s):
                       s.TEXT_RESULT, keep_code=False)
 
 
+# IQEMO_CLINICAL_V1: the three iQemo arms (bronze tables published by cancer_pipeline / cancer_iqemo_clinical). They
+# have no earlier silver projection to port: the silver arms (silver_tables/clinical/iqemo_*.py and
+# _common/journey.py _condition_stage_iqemo_pregate) build the same bridge from the same columns.
+IQEMO_STAGE_SYSTEM_ICD10 = "http://hl7.org/fhir/sid/icd-10"
+IQEMO_VITAL_SYSTEM = "urn:barts:iqemo:measurement"
+IQEMO_SCORE_SYSTEM = "urn:barts:iqemo:assessment-item"
+
+
+def iqemo_stage_bridge(s):
+    """Bridge of an iQemo diagnosis: the ICD-10 code as source, plus iQemo's own SNOMED id when it holds one."""
+    return GEN.codeable_concept_json(
+        GEN.coding_obj(F.lit(IQEMO_STAGE_SYSTEM_ICD10), s.ICD10_CODE, s.DIAGNOSIS_DISPLAY, True),
+        GEN.coding_obj(F.lit("http://snomed.info/sct"),
+                       F.coalesce(s.SUB_DIAGNOSIS_SNOMED_CODE, s.DIAGNOSIS_SNOMED_CODE), s.DIAGNOSIS_DISPLAY, False,
+                       "bronze.map_iqemo_diagnosis_staging", None),
+    )
+
+
+def arm__map_iqemo_diagnosis_staging__condition_stage(s):
+    """iQemo diagnosis -> condition_stage: stage_diagnosis keys on the bridge, stage_group on STAGE_OF_DISEASE
+    (ARIA's 'Stage III' form, so both feeds share keys)."""
+    return s.select("*", iqemo_stage_bridge(s).alias("_r1_bridge"),
+                    s.STAGE_OF_DISEASE.alias("_r1_in_stage_of_disease"), F.lit(True).alias("_r1_in_scope"))
+
+
+def iqemo_vital_bridge(s):
+    """Bridge of an iQemo measure: the measure name as source, plus its fixed SNOMED id (IQEMO_MEASUREMENT_CODE_V1)."""
+    return GEN.codeable_concept_json(
+        GEN.coding_obj(F.lit(IQEMO_VITAL_SYSTEM), s.MEASURE, s.MEASURE_DISPLAY, True),
+        GEN.coding_obj(F.lit("http://snomed.info/sct"), s.SNOMED_CODE, s.MEASURE_DISPLAY, False,
+                       "bronze.map_iqemo_patient_measurement", None),
+    )
+
+
+def arm__map_iqemo_patient_measurement__vital_sign(s):
+    """iQemo measure -> vital_sign: vital keys on the bridge, vital_unit on the unit; no method, site or interpretation."""
+    return s.select("*", iqemo_vital_bridge(s).alias("_r1_bridge"),
+                    F.lit(None).cast("string").alias("_r1_in_body_site_display"),
+                    F.lit(None).cast("string").alias("_r1_in_interpretation_display"),
+                    F.lit(None).cast("string").alias("_r1_in_method_display"),
+                    s.UNIT.alias("_r1_in_unit_source_value"), F.lit(True).alias("_r1_in_scope"))
+
+
+def iqemo_score_bridge(s):
+    """Bridge of an iQemo graded item: the assessment item id as source, displayed as '<type>: <criterion>'."""
+    return GEN.codeable_concept_json(
+        GEN.coding_obj(F.lit(IQEMO_SCORE_SYSTEM), s.ASSESSMENT_ITEM_ID.cast("string"), iqemo_score_display(s), True))
+
+
+def iqemo_score_display(s):
+    """'<assessment type>: <criterion>', e.g. 'Common Toxicity Criteria: Vomiting'."""
+    return F.concat_ws(": ", s.ASSESSMENT_TYPE_NAME, s.ASSESSMENT_ITEM_NAME)
+
+
+def arm__map_iqemo_toxicity_grade__clinical_score(s):
+    """iQemo graded item -> clinical_score: score keys on the bridge."""
+    return s.select("*", iqemo_score_bridge(s).alias("_r1_bridge"), F.lit(True).alias("_r1_in_scope"))
+
+
 # Bronze SNOMED provenance read from the row itself (replaces the per-row re-join of
 # _s3_apply_bronze_snomed_provenance, silver_journey_shared.py:772-812). Arms without these columns get NULLs, which
 # is what the left join gave them (their id never matched).
@@ -87,4 +146,8 @@ def meta_extras(s, table):
 MANUAL = {"arm__mediconnect_device__device": arm__mediconnect_device__device,
           "arm__map_encounter__presenting_complaint": arm__map_encounter__presenting_complaint,
           "arm__map_nomen_events__presenting_complaint": arm__map_nomen_events__presenting_complaint,
-          "arm__map_text_events__presenting_complaint": arm__map_text_events__presenting_complaint}
+          "arm__map_text_events__presenting_complaint": arm__map_text_events__presenting_complaint,
+          # IQEMO_CLINICAL_V1
+          "arm__map_iqemo_diagnosis_staging__condition_stage": arm__map_iqemo_diagnosis_staging__condition_stage,
+          "arm__map_iqemo_patient_measurement__vital_sign": arm__map_iqemo_patient_measurement__vital_sign,
+          "arm__map_iqemo_toxicity_grade__clinical_score": arm__map_iqemo_toxicity_grade__clinical_score}

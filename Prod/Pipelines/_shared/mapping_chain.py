@@ -114,6 +114,8 @@ SRC_S3_OPCS4_MAP = "3_lookup.omop.opcs4_snomed_map"
 
 
 SRC_S3_STAGE_MAP = "3_lookup.omop.stage_group_snomed_map"
+# SCORE_SNOMED_20261128 item 5: ARIA CTCAE adverse-event term (normalised) -> SNOMED finding, Opus-verified.
+SRC_SSN_ARIA_AE_MAP = "3_lookup.omop.aria_adverse_event_snomed_map"
 
 
 SRC_S3_VALUE_TEXT_MAP = "3_lookup.omop.value_text_snomed_map"
@@ -548,6 +550,42 @@ def _s3_enforce_omop_standard_target(df, axis):
               .drop("_s3_omop_id", "_s3_omop_standard"))
 
 
+# COREFIX_20261124 WS7: the score lane's verified SNOMED concept for scores that a bronze rule already mapped.
+SCORE_EVENT_LOOKUP = "3_lookup.omop.insr_lane_score_event"
+SCORE_EVENT_SYSTEM = "urn:insr:lane:score_event"
+
+
+def _s3_score_snomed_fill(df):
+    """Add the score lane's model-verified SNOMED concept to score rows a bronze rule mapped without one.
+
+    _s3_lookup_axis fills only rows that have no mapping yet (score_map_method NULL). A score that map_numeric_events
+    mapped by rule to a LOINC concept (GCS Total -> OMOP 3007194) or to no concept (PEWS Total) therefore never took
+    the lane's SNOMED concept, and gold published it without one. For those rows only, this step adds the SNOMED code
+    and display from the lane lookup row the model verified (polarity_verdict llm_*). The rule's own target, OMOP id,
+    method and rule id stay as they are; the lookup rule is recorded in score_map_status_reason. One lookup row per
+    key: the best verified row, so rows never multiply."""
+    verified = (read_source(SCORE_EVENT_LOOKUP)
+                .where((F.col("source_coding_system") == SCORE_EVENT_SYSTEM) & (F.col("status") == "PROPOSED")
+                       & (F.col("component_index") == 1) & (F.col("target_coding_system") == SNOMED_URI)
+                       & F.col("target_code").isNotNull() & F.col("polarity_verdict").startswith("llm_")))
+    best = Window.partitionBy("source_code").orderBy(F.col("mapping_cosine").desc_nulls_last(),
+                                                    F.col("lookup_row_key").asc())
+    verified = (verified.withColumn("_s3_sf_rn", F.row_number().over(best)).where("_s3_sf_rn = 1")
+                .select(F.col("source_code").alias("_s3_sf_key"), F.col("target_code").alias("_s3_sf_code"),
+                        F.col("target_display").alias("_s3_sf_display"), F.col("mapping_rule_id").alias("_s3_sf_rule")))
+    key = F.concat_ws("|", F.col("score_source_system"), F.col("score_source_code"))
+    df = df.join(verified, key == F.col("_s3_sf_key"), "left")
+    # The predicate is materialised before any column it reads is written (see _s3_snomed_from_omop_v2).
+    df = df.withColumn("_s3_sf_use", F.col("score_snomed_code").isNull() & F.col("score_map_method").isNotNull()
+                       & F.col("_s3_sf_code").isNotNull())
+    use = F.col("_s3_sf_use")
+    reason = F.concat_ws("; ", F.col("score_map_status_reason"), F.concat(F.lit("snomed from "), F.col("_s3_sf_rule")))
+    return (df.withColumn("score_snomed_code", F.when(use, F.col("_s3_sf_code")).otherwise(F.col("score_snomed_code")))
+              .withColumn("score_snomed_display", F.when(use, F.col("_s3_sf_display")).otherwise(F.col("score_snomed_display")))
+              .withColumn("score_map_status_reason", F.when(use, reason).otherwise(F.col("score_map_status_reason")))
+              .drop("_s3_sf_key", "_s3_sf_code", "_s3_sf_display", "_s3_sf_rule", "_s3_sf_use"))
+
+
 def _s3_apply_tier_rescore(df, axis, lane, source_display):
     """Attach measured cosine to a legacy tier lane; polarity vetoes also clear its target."""
     target = F.coalesce(F.col(f"{axis}_snomed_code"), F.col(f"{axis}_omop_concept_id").cast("string"))
@@ -770,6 +808,11 @@ BBR_PATH_TEST_DIMENSION_RULE = 'bbr:path_test_dimension_v1'
 BBR_PATH_TEST_VARIANT_RULE = 'bbr:path_test_variant_v1'
 
 
+# PATH_XARM_20261128: code|display rows that give the TFC and Cerner copies of one test a single concept
+# (rule xarm:path_test_unify_v1, Opus-verified) override whatever concept the copy has now.
+XARM_PATH_TEST_RULE_PREFIX = 'xarm:'
+
+
 BBR_PATH_TEST_VARIANT_RE = '(?i)int[\\s\\S]{0,3}ctl|internal control|(^|[^a-z])prp([^a-z]|$)|citrate'
 
 
@@ -800,7 +843,8 @@ def _path_test_code_display_step(df):
     # Materialised before any test_* column changes (a predicate over them would re-resolve after the first write).
     df = df.withColumn("_bbr_use", F.col("_bbr_key").isNotNull()
                        & (no_code | proposal_without_snomed
-                          | (F.col("_bbr_mapping_rule_id") == BBR_PATH_TEST_DIMENSION_RULE)))
+                          | (F.col("_bbr_mapping_rule_id") == BBR_PATH_TEST_DIMENSION_RULE)
+                          | F.col("_bbr_mapping_rule_id").startswith(XARM_PATH_TEST_RULE_PREFIX)))  # PATH_XARM_20261128
     use = F.coalesce(F.col("_bbr_use"), F.lit(False))
     is_snomed = F.col("_bbr_target_coding_system") == F.lit(SNOMED_URI)
     standard = F.col("_bbr_omop_standard") == "S"
@@ -1014,9 +1058,19 @@ def _s3_mapping_steps(model_name):
                               .otherwise(F.col("device_map_status_reason"))))
         steps.append(_S3Step("device", 0, unscorable_device))
     steps += _s3_vocab_lane_steps(model_name, medication=False)  # INSR_W2 W2.03
+    if model_name == "condition_stage":
+        # SCORE_SNOMED_20261128 item 5 (Ben, 2026-11-28: map them): the ARIA rows the relabel above moved to the
+        # adverse-event system are CTCAE toxicity grades (Neutrophil count decreased, Hyponatremia ...); each term
+        # takes the SNOMED finding Opus verified for it. After the relabel, so it sees the adverse-event system.
+        steps.append(_s3_lookup_step(
+            "stage_diagnosis", SRC_SSN_ARIA_AE_MAP, _contract.ARIA_ADVERSE_EVENT_SYSTEM,
+            F.when(F.col("stage_diagnosis_source_system") == _contract.ARIA_ADVERSE_EVENT_SYSTEM,
+                   F.lower(F.trim(F.regexp_replace(F.col("stage_diagnosis_source_code"), r"\s+", " ")))),
+            model_name=model_name))
     if model_name == 'clinical_score':  # INSR_W2 W2.13 score_event
         steps.append(_s3_lookup_step('score', "3_lookup.omop.insr_lane_score_event", "urn:insr:lane:score_event",
             F.concat_ws("|", F.col("score_source_system"), F.col("score_source_code")), model_name=model_name))
+        steps.append(_S3Step("score", 1, _s3_score_snomed_fill))  # COREFIX_20261124 WS7
     for _old_name, (_axis, _source_only) in S3_PUBLIC_CODED_AXES.get(model_name, {}).items():
         if not _source_only:
             steps += _s3_crosswalk_steps(_axis)

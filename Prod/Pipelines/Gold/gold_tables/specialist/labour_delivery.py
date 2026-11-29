@@ -34,6 +34,7 @@ CLINICAL_LABOUR_DELIVERY_SELECT = [
     '`source_display` AS `source_display`',
     '`labour_delivery_id` AS `labour_delivery_id`',
     '`labour_onset_method` AS `labour_onset_method`',
+    '`labour_onset_method_display` AS `labour_onset_method_display`',  # MSDS_DECODE_20261128
     '`labour_onset_presentation` AS `labour_onset_presentation`',
     '`caesarean_datetime` AS `caesarean_datetime`',
     '`decision_to_deliver_datetime` AS `decision_to_deliver_datetime`',
@@ -45,11 +46,17 @@ CLINICAL_LABOUR_DELIVERY_SELECT = [
     '`episiotomy_reason` AS `episiotomy_reason`',
     '`placenta_delivery_method` AS `placenta_delivery_method`',
     '`mother_admission_method` AS `mother_admission_method`',
+    '`mother_admission_method_display` AS `mother_admission_method_display`',  # MSDS_DECODE_20261128
     '`mother_discharge_datetime` AS `mother_discharge_datetime`',
     '`mother_discharge_method` AS `mother_discharge_method`',
+    '`mother_discharge_method_display` AS `mother_discharge_method_display`',  # MSDS_DECODE_20261128
     '`mother_discharge_destination` AS `mother_discharge_destination`',
+    '`mother_discharge_destination_display` AS `mother_discharge_destination_display`',  # MSDS_DECODE_20261128
     '`intrapartum_org_site` AS `intrapartum_org_site`',
     '`intrapartum_setting` AS `intrapartum_setting`',
+    '`intrapartum_setting_display` AS `intrapartum_setting_display`',  # MSDS_DECODE_20261128
+    '`delivery_setting_change_reason` AS `delivery_setting_change_reason`',  # MSDS_DECODE_20261128
+    '`delivery_setting_change_reason_display` AS `delivery_setting_change_reason_display`',  # MSDS_DECODE_20261128
     '`postnatal_lead_provider` AS `postnatal_lead_provider`',
     '`pregnancy_id` AS `pregnancy_id`',
     '`journey_pregnancy_key` AS `journey_pregnancy_key`',
@@ -162,6 +169,7 @@ def gold_clinical_labour_delivery():
         '`source_display` AS `source_display`',
         '`labour_delivery_id` AS `labour_delivery_id`',
         '`labour_onset_method` AS `labour_onset_method`',
+        '`labour_onset_method_display` AS `labour_onset_method_display`',  # MSDS_DECODE_20261128
         '`labour_onset_presentation` AS `labour_onset_presentation`',
         '`caesarean_datetime` AS `caesarean_datetime`',
         '`decision_to_deliver_datetime` AS `decision_to_deliver_datetime`',
@@ -173,11 +181,17 @@ def gold_clinical_labour_delivery():
         '`episiotomy_reason` AS `episiotomy_reason`',
         '`placenta_delivery_method` AS `placenta_delivery_method`',
         '`mother_admission_method` AS `mother_admission_method`',
+        '`mother_admission_method_display` AS `mother_admission_method_display`',  # MSDS_DECODE_20261128
         '`mother_discharge_datetime` AS `mother_discharge_datetime`',
         '`mother_discharge_method` AS `mother_discharge_method`',
+        '`mother_discharge_method_display` AS `mother_discharge_method_display`',  # MSDS_DECODE_20261128
         '`mother_discharge_destination` AS `mother_discharge_destination`',
+        '`mother_discharge_destination_display` AS `mother_discharge_destination_display`',  # MSDS_DECODE_20261128
         '`intrapartum_org_site` AS `intrapartum_org_site`',
         '`intrapartum_setting` AS `intrapartum_setting`',
+        '`intrapartum_setting_display` AS `intrapartum_setting_display`',  # MSDS_DECODE_20261128
+        '`delivery_setting_change_reason` AS `delivery_setting_change_reason`',  # MSDS_DECODE_20261128
+        '`delivery_setting_change_reason_display` AS `delivery_setting_change_reason_display`',  # MSDS_DECODE_20261128
         '`postnatal_lead_provider` AS `postnatal_lead_provider`',
         '`pregnancy_id` AS `pregnancy_id`',
         '`journey_pregnancy_key` AS `journey_pregnancy_key`',
@@ -741,3 +755,36 @@ COMMENTS = {'_qc_clinical_labour_delivery': {'columns': {'caesarean_datetime': '
                                        'complete-through month per release: '
                                        '6_mgmt.data_quality.release_finding (finding_code '
                                        'F2_complete_through).'}}
+
+# MSDS_DECODE_20261128: comments of the new columns (QC twin and public table).
+for _name in ('_qc_clinical_labour_delivery', 'clinical_labour_delivery'):
+    COMMENTS[_name]['columns'].update({'delivery_setting_change_reason': 'MSDS PLANNED DELIVERY SETTING CHANGE REASON (LABOUR) (M301030) '
+                                   'national code as submitted (bronze REASONCHANGEDELSETTINGLAB); its '
+                                   'description is in the matching _display column.',
+ 'delivery_setting_change_reason_display': 'NHS Data Dictionary description of '
+                                           'delivery_setting_change_reason (PLANNED DELIVERY SETTING '
+                                           'CHANGE REASON (LABOUR), MSDS M301030), from '
+                                           '3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                                           '15-02-2023); NULL when the code is not in that list.',
+ 'intrapartum_setting_display': 'NHS Data Dictionary description of intrapartum_setting (MATERNITY CARE '
+                                'SETTING (AT START OF INTRAPARTUM CARE), MSDS M301020), from '
+                                '3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); NULL '
+                                'when the code is not in that list.',
+ 'labour_onset_method_display': 'NHS Data Dictionary description of labour_onset_method (LABOUR OR '
+                                'DELIVERY ONSET METHOD CODE, MSDS M301040), from '
+                                '3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); NULL '
+                                'when the code is not in that list.',
+ 'mother_admission_method_display': 'NHS Data Dictionary description of mother_admission_method '
+                                    '(ADMISSION METHOD CODE (MOTHER LABOUR AND DELIVERY HOSPITAL '
+                                    'PROVIDER SPELL), MSDS M301130), from '
+                                    '3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); '
+                                    'NULL when the code is not in that list.',
+ 'mother_discharge_destination_display': 'NHS Data Dictionary description of '
+                                         'mother_discharge_destination (DISCHARGE DESTINATION CODE '
+                                         '(MOTHER POST DELIVERY HOSPITAL PROVIDER SPELL), MSDS M301170), '
+                                         'from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                                         '15-02-2023); NULL when the code is not in that list.',
+ 'mother_discharge_method_display': 'NHS Data Dictionary description of mother_discharge_method '
+                                    '(DISCHARGE METHOD CODE (MOTHER POST DELIVERY HOSPITAL PROVIDER '
+                                    'SPELL), MSDS M301160), from 3_lookup.omop.value_set_release (MSDS '
+                                    'TOS v2.0.31, 15-02-2023); NULL when the code is not in that list.'})

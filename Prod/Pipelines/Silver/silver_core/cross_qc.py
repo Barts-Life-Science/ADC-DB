@@ -423,10 +423,32 @@ def _cross_qc_prepare(df, qc, variant_json_columns, public_columns, lifecycle_co
     return df
 
 
+# Models whose arms fill source_code through _code_or_display (the bronze NAME_AS_CODE_LANES). Only their tables
+# get the step, so every other table keeps an identical plan and refreshes incrementally.
+NAME_AS_CODE_MODELS = ("condition", "family_history", "procedure", "imaging_exam", "allergy_intolerance",
+                       "cancer_treatment", "condition_stage")
+
+
+def _published_source_code(df):
+    """COREFIX_20261124 WS4: a code column never holds a name. Where an arm had no usable code it carries the display
+    in source_code (_code_or_display keys admission and the mapping on it); the published source_code is NULL then,
+    by the same rule the bronze resolver applies to the mapped axis (mapping_lanes.CODE_SHAPES): equal to the trimmed
+    display and not shaped like a code of its system. The name stays in source_display."""
+    if not {"source_code", "source_display", "source_coding_system"} <= set(df.columns):
+        return df
+    code_shaped = F.coalesce(*[F.when(F.col("source_coding_system") == F.lit(system), F.col("source_code").rlike(rx))
+                               for system, rx in R1L.CODE_SHAPES.items()])
+    stand_in = (code_shaped.isNotNull() & (F.col("source_code") == F.trim(F.col("source_display"))) & ~code_shaped)
+    return df.withColumn("source_code", F.when(F.coalesce(stand_in, F.lit(False)), F.lit(None).cast("string"))
+                         .otherwise(F.col("source_code")))
+
+
 def _cross_qc_finish(df, qc, public_columns):
     """The per-row steps after the mapping chain, and the public column list."""
     for step in qc.finish_steps:
         df = step(df)
+    if qc.model in NAME_AS_CODE_MODELS:
+        df = _published_source_code(df)   # COREFIX_20261124 WS4
     if qc.parent_inputs:  # INSR_R4_SILVER_V1 (decision 2): R3 D9 hook
         from silver_core.parent_inputs import join_parent_inputs
         df = join_parent_inputs(df, qc.parent_inputs)

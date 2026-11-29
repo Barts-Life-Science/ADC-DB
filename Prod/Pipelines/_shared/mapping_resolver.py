@@ -86,6 +86,19 @@ def trigger_hashes(map_hashes_, chain_conf_json, lane_id=None):
     return trigger
 
 
+DISPLAY_REFRESH_MARKER = "COREFIX_20261124_V1"   # = mapping_lanes.COREFIX_RULE_VERSION
+
+
+def display_refresh(stored, current_hashes):
+    """True on the one run where a lane's rule version first carries DISPLAY_REFRESH_MARKER (COREFIX_20261124 WS2):
+    that run compares displays as well as hashes. A lane never resolved before has nothing to refresh."""
+    if stored is None:
+        return False
+    now = current_hashes.get("__lane_rule_version__") or ""
+    before = stored.get("__lane_rule_version__") or ""
+    return DISPLAY_REFRESH_MARKER in now.split("+") and DISPLAY_REFRESH_MARKER not in before.split("+")
+
+
 def prepare_environment(spark, names, read_as_of=None):
     """Set the chain's import-time environment from mapping_lane (chain conf) and the run's options, and the session's
     SQL semantics to silver's: the verbatim chain and projections were written for Lakeflow, which runs them with ANSI
@@ -260,6 +273,7 @@ def resolve_lane(spark, names, lane_id, run_id, mode, source_map=None, silver_ma
     stored = json.loads(lane_row["input_maps_hash_json"]) if lane_row["input_maps_hash_json"] else None
     full = full_resolve(stored, current_hashes, mode)
     conf_changed = stored is not None and stored.get("__chain_conf__") != current_hashes["__chain_conf__"]
+    refresh_displays = display_refresh(stored, current_hashes)
 
     # Incremental: only bronze rows changed since each table's attach watermark feed the lane.
     since = None
@@ -305,9 +319,27 @@ def resolve_lane(spark, names, lane_id, run_id, mode, source_map=None, silver_ma
     hashed = (components.withColumn("resolution_hash", M.resolution_hash_of_components(F.col("_cs")))
               .withColumn("_new_ver", F.element_at(F.array_sort("_cs"), 1)["map_version"]))
     version_moved = F.lit(conf_changed) & ~F.col("_cur_ver").eqNullSafe(F.col("_new_ver"))
-    classified = hashed.join(current, "map_key", "left").withColumn(
+    joined = hashed.join(current, "map_key", "left")
+    display_moved = F.lit(False)
+    if refresh_displays:
+        # COREFIX_20261124 WS2: displays are outside the hash, so on the lane's one display-refresh run a key whose
+        # snomed/target displays differ from mapping_resolution is staged as changed (the backfill then carries the
+        # UK preferred term to bronze). Every component is compared, in component order.
+        current_displays = (spark.read.table(names["resolution"]).where(F.col("lane_id") == lane_id)
+                            .groupBy("map_key").agg(F.to_json(F.array_sort(F.collect_list(F.struct(
+                                F.col("component_index").cast("int").alias("component_index"),
+                                F.col("snomed_display").alias("snomed_display"),
+                                F.col("target_display").alias("target_display"))))).alias("_cur_disp")))
+        joined = (joined.join(current_displays, "map_key", "left")
+                  .withColumn("_new_disp", F.to_json(F.array_sort(F.transform("_cs", lambda c: F.struct(
+                      c["component_index"].cast("int").alias("component_index"),
+                      c["snomed_display"].alias("snomed_display"),
+                      c["target_display"].alias("target_display")))))))
+        display_moved = ~F.col("_cur_disp").eqNullSafe(F.col("_new_disp"))
+    classified = joined.withColumn(
         "_kind", F.when(F.col("_cur_hash").isNull(), "new")
-        .when((F.col("_cur_hash") == F.col("resolution_hash")) & ~version_moved, "same").otherwise("changed"))
+        .when((F.col("_cur_hash") == F.col("resolution_hash")) & ~version_moved & ~display_moved, "same")
+        .otherwise("changed"))
     stage_table = f"{names['change']}_stage_{lane_id}"
     classified.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(stage_table)
     staged = spark.read.table(stage_table)

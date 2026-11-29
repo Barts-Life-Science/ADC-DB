@@ -46,6 +46,7 @@ CLINICAL_PATHOLOGY_RESULT_SELECT = [
     '`equivalence_group_key` AS `equivalence_group_key`',
     '`representation_role` AS `representation_role`',
     '`preferred_result_ind` AS `preferred_result_ind`',
+    '`result_line_role` AS `result_line_role`',  # PATH_XARM_20261128
     '`person_projection_status` AS `person_projection_status`',
     # DQ4_G_GOLD_RULES_V1: G6 label-only tests ZZZB/ZZZM/ZZZS carry no measured number (3,945,068 rows);
     # G7 FIT/FIT2/UMNT/24MT 999, 9999 and 99999 are "not measurable" fillers (8,075 rows; 9 and 99
@@ -206,6 +207,7 @@ def gold_clinical_pathology_result():
         '`equivalence_group_key` AS `equivalence_group_key`',
         '`representation_role` AS `representation_role`',
         '`preferred_result_ind` AS `preferred_result_ind`',
+        '`result_line_role` AS `result_line_role`',  # PATH_XARM_20261128
         '`person_projection_status` AS `person_projection_status`',
         '`value_number` AS `value_number`',
         '`value_text` AS `value_text`',
@@ -267,7 +269,11 @@ RULES = {
         date_flags=('event_after_death_30d', 'event_before_birth'),
         variant_columns=('result_code',),
         s3_axis_specs={'result_code': [('test', False), ('result', False)]},
-        value_rules={'gold.clinical.pathology_result.result_snomed_code.insr_sct_concept_only': {'action': 'invalidate',
+        value_rules={'gold.clinical.pathology_result.value_number.path_xarm_comment_line': {
+            'action': 'invalidate', 'column': 'value_number', 'companions': ['value_canonical'],
+            'match': "`result_line_role` IN ('comment', 'interpretation') AND `value_number` IS NOT NULL",
+            'table': 'clinical_pathology_result'},  # PATH_XARM_20261128: a number in a remark is not a result
+        'gold.clinical.pathology_result.result_snomed_code.insr_sct_concept_only': {'action': 'invalidate',
                                                                                      'column': 'result_snomed_code',
                                                                                      'companions': ['result_snomed_display',
                                                                                                     'result_target_code',
@@ -407,6 +413,7 @@ RULES = {
             '`equivalence_group_key` AS `equivalence_group_key`',
             '`representation_role` AS `representation_role`',
             '`preferred_result_ind` AS `preferred_result_ind`',
+            '`result_line_role` AS `result_line_role`',  # PATH_XARM_20261128
             '`person_projection_status` AS `person_projection_status`',
             '`value_number` AS `value_number`',
             '`value_text` AS `value_text`',
@@ -856,3 +863,7 @@ COMMENTS = {'_qc_clinical_pathology_result': {'columns': {'body_site_code': 'Sou
                                         'numeric version; complete-through month per release: '
                                         '6_mgmt.data_quality.release_finding (finding_code '
                                         'F2_complete_through).'}}
+
+# PATH_XARM_20261128: comment of the new column (QC twin and public table).
+for _name in ('_qc_clinical_pathology_result', 'clinical_pathology_result'):
+    COMMENTS[_name]['columns']['result_line_role'] = "What this line is: 'result' (a finding of the test), 'comment' (free-text remarks published under the test's code, e.g. method or referral notes) or 'interpretation' (an interpretive statement). From 3_lookup.omop.pathology_result_line_role (name rules verified by Claude Opus 5.5, PATH_XARM_20261128); a line not listed is 'result'. Count tests or patients tested on result_line_role = 'result'."

@@ -44,6 +44,7 @@ CLINICAL_IMAGING_EXAM_SELECT = [
     '`accession_identifier` AS `accession_identifier`',
     '`study_instance_uid` AS `study_instance_uid`',
     '`modality_code` AS `modality_code`',
+    '`exam_nicip_code` AS `exam_nicip_code`',  # COREFIX_20261124 WS3
     '`modality_dicom_code` AS `modality_dicom_code`',  # SDI_DICOM_MODALITY_V1
     '`modality_dicom_method` AS `modality_dicom_method`',  # SDI_DICOM_MODALITY_V1
     "CASE WHEN UPPER(TRIM(CAST(`body_site_code` AS STRING))) = 'UNKNOWN' THEN NULL ELSE `body_site_code` END AS `body_site_code`",
@@ -200,6 +201,7 @@ def gold_clinical_imaging_exam():
         '`accession_identifier` AS `accession_identifier`',
         '`study_instance_uid` AS `study_instance_uid`',
         '`modality_code` AS `modality_code`',
+        '`exam_nicip_code` AS `exam_nicip_code`',  # COREFIX_20261124 WS3
         '`modality_dicom_code` AS `modality_dicom_code`',  # SDI_DICOM_MODALITY_V1
         '`modality_dicom_method` AS `modality_dicom_method`',  # SDI_DICOM_MODALITY_V1
         '`body_site_code` AS `body_site_code`',
@@ -378,6 +380,7 @@ RULES = {
             '`accession_identifier` AS `accession_identifier`',
             '`study_instance_uid` AS `study_instance_uid`',
             '`modality_code` AS `modality_code`',
+            '`exam_nicip_code` AS `exam_nicip_code`',  # COREFIX_20261124 WS3
             '`modality_dicom_code` AS `modality_dicom_code`',
             '`modality_dicom_method` AS `modality_dicom_method`',
             '`body_site_code` AS `body_site_code`',

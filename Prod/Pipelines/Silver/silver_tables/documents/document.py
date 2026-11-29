@@ -953,7 +953,9 @@ COMMENTS = {'_text_document_metadata': {'columns': {'activity_date': 'Primary-ke
                                                           'TEXT_UPDT_DT_TM_CLEAN, falling back to '
                                                           'COMMENT_UPDT_DT_TM_CLEAN. elective_access_comment '
                                                           'uses MODIFIED_DT_TM; neonatal_episode_narrative '
-                                                          'uses ADC_UPDT; pathology_report uses valid_from. '
+                                                          'uses ADC_UPDT; pathology_report uses valid_from; '
+                                                          'iqemo_patient_note uses DateUpdated, falling back '
+                                                          'to DateCreated. '
                                                           'This mixes source, version and processing clocks; '
                                                           'it is not a uniform clinical event time or '
                                                           'native-system update time.',

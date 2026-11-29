@@ -195,6 +195,7 @@ IMAGING_EXAM_PUBLIC_COLUMNS = [
     'accession_identifier',
     'study_instance_uid',
     'modality_code',
+    'exam_nicip_code',  # COREFIX_20261124 WS3
     'modality_dicom_code',  # SDI_DICOM_MODALITY_V1
     'modality_dicom_method',  # SDI_DICOM_MODALITY_V1
     'body_site_code',

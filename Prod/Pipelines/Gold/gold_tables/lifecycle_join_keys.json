@@ -8,6 +8,12 @@
  "clinical_baby_delivery": [
   "patient_event_key"
  ],
+ "clinical_cancer_drug_administration": [
+  "cancer_drug_administration_key"
+ ],
+ "clinical_cancer_drug_dose_change": [
+  "cancer_drug_dose_change_key"
+ ],
  "clinical_cancer_treatment": [
   "patient_event_key"
  ],

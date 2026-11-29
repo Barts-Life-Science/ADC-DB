@@ -32,6 +32,13 @@ dp = COLLECT
 PERSON_LIFECYCLE_COLUMNS = [
     'person_id',
     'load_batch_id',
+    # PERSON_PATIENT_V1: PERSON_PATIENT housekeeping fields (see _shared.PERSON_LIFECYCLE_FIELDS).
+    'pds_version_number',
+    'pds_last_sync_datetime',
+    'pds_sync_level_flag',
+    'last_event_update_datetime',
+    'last_atd_activity_datetime',
+    'person_patient_loaded_at',
 ]
 
 
@@ -76,7 +83,14 @@ WRAP_POLICY = {'spine_person'}
 finalise(SPECS, VALUE_POLICIES, WRAP_POLICY)
 
 
-COMMENTS = {'_spine_person_metadata': {'columns': {'activity_date': 'Primary-key component carried unchanged from the '
+COMMENTS = {'_spine_person_metadata': {'columns': {
+                                                   'pds_version_number': 'NHS Spine (PDS) serial change number of the record (SOURCE_VERSION_NUMBER).',
+                                                   'pds_last_sync_datetime': 'Last synchronisation with NHS Spine (PDS) (SOURCE_LAST_SYNC_DT_TM), carried as recorded including the 1800-01-01 placeholder.',
+                                                   'pds_sync_level_flag': 'PDS synchronisation level: 0 = synchronised with NHS Spine, 1 = decoupled (SOURCE_SYNC_LEVEL_FLAG).',
+                                                   'last_event_update_datetime': 'Millennium housekeeping time of the last clinical-event update for the person (LAST_EVENT_UPDT_DT_TM), carried as recorded.',
+                                                   'last_atd_activity_datetime': 'Millennium housekeeping time of the last admit/transfer/discharge activity for the person (LAST_ATD_ACTIVITY_DT_TM), carried as recorded.',
+                                                   'person_patient_loaded_at': 'Warehouse load time of the PERSON_PATIENT row (its ADC_UPDT).',
+                                                   'activity_date': 'Primary-key component carried unchanged from the '
                                                          "public parent; combine it with the companion's "
                                                          'other key columns when joining.',
                                         'activity_record_id': 'Native source identifier carried unchanged '
@@ -487,7 +501,45 @@ COMMENTS = {'_spine_person_metadata': {'columns': {'activity_date': 'Primary-key
                                                                      'lifecycle row to that research row.'},
                             'table': 'Internal quality and batch metadata for spine_person; same row grain '
                                      'as the research table. Join keys: person_id.'},
- 'spine_person': {'columns': {'active': 'Source active indicator.',
+ 'spine_person': {'columns': {
+                              'birth_sex_code': "Sex assigned at birth for birth registration (code set 56 'Birth Sex': Female, Male, Unknown). Separate from gender_code, which is the administrative sex/gender (SEX_CD): source code (PERSON_PATIENT.BIRTH_SEX_CD).",
+                              'birth_sex_display': "Sex assigned at birth for birth registration (code set 56 'Birth Sex': Female, Male, Unknown). Separate from gender_code, which is the administrative sex/gender (SEX_CD): source display.",
+                              'interpreter_required_code': 'Whether a language interpreter is required (Yes, No, Interpreter Declined): source code (PERSON_PATIENT.INTERP_REQUIRED_CD).',
+                              'interpreter_required_display': 'Whether a language interpreter is required (Yes, No, Interpreter Declined): source display.',
+                              'interpreter_type_code': 'Language of the interpreter needed (e.g. Bengali, Urdu, Spanish): source code (PERSON_PATIENT.INTERP_TYPE_CD).',
+                              'interpreter_type_display': 'Language of the interpreter needed (e.g. Bengali, Urdu, Spanish): source display.',
+                              'written_format_code': 'Preferred format for written communication (e.g. large print, braille): source code (PERSON_PATIENT.WRITTEN_FORMAT_CD).',
+                              'written_format_display': 'Preferred format for written communication (e.g. large print, braille): source display.',
+                              'contact_method_code': 'Preferred method of contact: source code (PERSON_PATIENT.CONTACT_METHOD_CD).',
+                              'contact_method_display': 'Preferred method of contact: source display.',
+                              'callback_consent_code': 'Whether the person has consented to be contacted: source code (PERSON_PATIENT.CALLBACK_CONSENT_CD).',
+                              'callback_consent_display': 'Whether the person has consented to be contacted: source display.',
+                              'contact_time': 'Preferred contact times and days, free text as entered.',
+                              'disease_alert_code': 'Person-level infection alert (e.g. MRSA, ESBL, Clostridium difficile, multi-resistant organism): source code (PERSON_PATIENT.DISEASE_ALERT_CD).',
+                              'disease_alert_display': 'Person-level infection alert (e.g. MRSA, ESBL, Clostridium difficile, multi-resistant organism): source display.',
+                              'process_alert_code': 'Person-level process alert: source code (PERSON_PATIENT.PROCESS_ALERT_CD).',
+                              'process_alert_display': 'Person-level process alert: source display.',
+                              'living_dependency_code': 'Living dependency of the patient: source code (PERSON_PATIENT.LIVING_DEPENDENCY_CD).',
+                              'living_dependency_display': 'Living dependency of the patient: source display.',
+                              'organ_donor_code': 'Organ donor status: source code (PERSON_PATIENT.ORGAN_DONOR_CD).',
+                              'organ_donor_display': 'Organ donor status: source display.',
+                              'multiple_birth_code': 'Number of babies in the birth this person was part of (1 = singleton, 2 = twins, ...): source code (PERSON_PATIENT.BIRTH_MULTIPLE_CD).',
+                              'multiple_birth_display': 'Number of babies in the birth this person was part of (1 = singleton, 2 = twins, ...): source display.',
+                              'birth_order_code': 'Birth order within a multiple birth, UK coding (BIRTH_ORDER_CD): source code (PERSON_PATIENT.BIRTH_ORDER_CD).',
+                              'birth_order_display': 'Birth order within a multiple birth, UK coding (BIRTH_ORDER_CD): source display.',
+                              'birth_order': 'Birth order within a multiple birth as a number (1 = first born); source BIRTH_ORDER.',
+                              'birth_weight': 'Weight recorded at birth, in the unit of birth_weight_unit_code (Grams for all but 38 rows); carried as recorded, including the 9999 placeholder.',
+                              'birth_weight_unit_code': 'Unit of birth_weight: source code (PERSON_PATIENT.BIRTH_WEIGHT_UNITS_CD).',
+                              'birth_weight_unit_display': 'Unit of birth_weight: source display.',
+                              'gestational_age_at_birth_days': 'Gestational age at birth in days, as recorded.',
+                              'gestational_age_method_code': 'Method used to determine gestational age at birth (Ultrasound, LMP): source code (PERSON_PATIENT.GEST_AGE_METHOD_CD).',
+                              'gestational_age_method_display': 'Method used to determine gestational age at birth (Ultrasound, LMP): source display.',
+                              'mother_identifier': "Identifier of the person's mother as entered (free text; type in mother_identifier_type_code, mostly blank). Identifier: published and tagged; de-identification is serve-time.",
+                              'mother_identifier_type_code': 'Type of identifier held in mother_identifier (e.g. MRN): source code (PERSON_PATIENT.MOTHER_IDENTIFIER_CD).',
+                              'mother_identifier_type_display': 'Type of identifier held in mother_identifier (e.g. MRN): source display.',
+                              'birth_name': 'Name given to the person at birth. Identifier: published and tagged; de-identification is serve-time.',
+                              'previous_nhs_contact_ind': 'True when the person has had previous contact with the NHS (PREV_CONTACT_IND = 1); false when 0; null when not recorded.',
+                              'active': 'Source active indicator.',
                               'address_selection_status': 'Provenance for current versus latest-known '
                                                           'address selection.',
                               'birth_date': 'Calendar birth date.',

@@ -7,6 +7,7 @@ Generated once by INSR R3 (release INSR_20261029); edit this file directly from 
 """
 
 
+import pyspark.sql.functions as F
 from silver_core.journey_core import _n
 from silver_tables._common.journey import _cc_daily_score_canonical
 
@@ -83,6 +84,12 @@ CRITICAL_CARE_DAILY_SCORE_PUBLIC_COLUMNS = [
     'source_coding_system',
     'source_code',
     'source_display',
+    'score_display',  # SCORE_SNOMED_20261128
+    'score_snomed_code',  # SCORE_SNOMED_20261128
+    'score_snomed_display',  # SCORE_SNOMED_20261128
+    'score_map_method',  # SCORE_SNOMED_20261128
+    'score_map_rule_id',  # SCORE_SNOMED_20261128
+    'score_map_status',  # SCORE_SNOMED_20261128
     'score_value',
     'score_value_raw',
     'score_date',
@@ -116,6 +123,53 @@ CRITICAL_CARE_DAILY_SCORE_LIFECYCLE_COLUMNS = [
 ]
 
 
+# SCORE_SNOMED_20261128 item 4 (2026-11-28 audit): the Medicus SCORE_TYPE codes, each with a readable name and, where
+# SNOMED CT has a concept for the score value, that concept (UK preferred term). Checked against 3_lookup.omop.concept
+# and the UK edition (3_lookup.trud.snomed_sct) on 2026-11-28: SNOMED has no LODS, CPIS or ICNARC score concept, and
+# SAPS II takes the general Simplified Acute Physiology Score observable (Ben's choice; the version stays in
+# score_type). A code missing here (a new Medicus score type) is published with score_map_status 'unknown_score_type'.
+# score_type: (score_display, snomed_code, snomed_display, score_map_status)
+CC_SCORE_TYPES = {
+    "SOFA": ("Sequential Organ Failure Assessment (SOFA) score", "1187491009",
+             "Sequential Organ Failure Assessment score", "mapped"),
+    "APACHE_II": ("Acute Physiology and Chronic Health Evaluation II (APACHE II) score", "781140005",
+                  "APACHE II (Acute Physiology and Chronic Health Evaluation II) score", "mapped"),
+    "APACHE_III": ("Acute Physiology and Chronic Health Evaluation III (APACHE III) score", "781144001",
+                   "APACHE III (Acute Physiology and Chronic Health Evaluation III) score", "mapped"),
+    "SAPS_II": ("Simplified Acute Physiology Score II (SAPS II)", "281384006", "Simplified Acute Physiology Score",
+                "mapped"),
+    "LODS": ("Logistic Organ Dysfunction Score (LODS)", None, None, "no_concept"),
+    "CPIS": ("Clinical Pulmonary Infection Score (CPIS)", None, None, "no_concept"),
+    "ICNARC_SCORE": ("ICNARC model score", None, None, "no_concept"),
+    "ICNARC_PROBABILITY": ("ICNARC model predicted probability of acute hospital death", None, None, "no_concept"),
+    "CCMDS_TOTAL_ORG_SUPPORT": ("Critical Care Minimum Data Set (CCMDS) number of organs supported", None, None,
+                                "no_concept"),
+    "NONE_RECORDED": ("No score recorded", None, None, "not_a_score"),
+}
+CC_SCORE_RULE_ID = "SSN_CC_SCORE_TYPE_SNOMED_V1"
+CC_SCORE_COLUMNS = ["score_display", "score_snomed_code", "score_snomed_display", "score_map_method",
+                    "score_map_rule_id", "score_map_status"]
+
+
+def _with_cc_score_concept(df):
+    """Add the CC_SCORE_TYPES columns, looked up by score_type: the readable name, the SNOMED code and display (NULL
+    where SNOMED has no concept), method 'rule' with rule id CC_SCORE_RULE_ID:<score_type> on mapped rows, and the
+    mapping status. One CASE per column over a fixed literal table, so the plan is the same on every refresh."""
+    def pick(position, missing):
+        """CASE score_type WHEN <type> THEN <CC_SCORE_TYPES[type][position]> ... ELSE missing END."""
+        expr = F.lit(missing).cast("string")
+        for score_type, values in sorted(CC_SCORE_TYPES.items(), reverse=True):
+            expr = F.when(F.col("score_type") == score_type, F.lit(values[position]).cast("string")).otherwise(expr)
+        return expr
+    mapped = pick(3, "unknown_score_type") == "mapped"
+    return (df.withColumn("score_display", pick(0, None))
+              .withColumn("score_snomed_code", pick(1, None))
+              .withColumn("score_snomed_display", pick(2, None))
+              .withColumn("score_map_method", F.when(mapped, F.lit("rule")))
+              .withColumn("score_map_rule_id", F.when(mapped, F.concat(F.lit(CC_SCORE_RULE_ID + ":"), F.col("score_type"))))
+              .withColumn("score_map_status", pick(3, "unknown_score_type")))
+
+
 # contract v2: one canonical DataFrame feeds the research table and any internal metadata projection.
 def _lifecycle_source_critical_care_daily_score():
     # Assemble critical care daily score rows with lifecycle and source evidence for the public
@@ -131,7 +185,8 @@ def _lifecycle_source_critical_care_daily_score():
 def critical_care_daily_score():
     # Build the declared dataset: Long-format Medicus critical-care scores; DAY_LATEST_IND and
     # ROW_CLASS are flags, not dedup rules.
-    return _lifecycle_source_critical_care_daily_score().select(*CRITICAL_CARE_DAILY_SCORE_PUBLIC_COLUMNS)
+    return _with_cc_score_concept(_lifecycle_source_critical_care_daily_score()).select(
+        *CRITICAL_CARE_DAILY_SCORE_PUBLIC_COLUMNS)   # SCORE_SNOMED_20261128 item 4
 
 
 @materialized_view(
@@ -1206,3 +1261,16 @@ COMMENTS = {'_clinical_critical_care_daily_score_metadata': {'columns': {'activi
 
 # INSR_R4_SILVER_V1 (module_list): generated by r4/release/gen_silver_components.py; edit the generator, not this.
 CRITICAL_CARE_DAILY_SCORE_PUBLIC_COLUMNS = list(CRITICAL_CARE_DAILY_SCORE_PUBLIC_COLUMNS) + ['identity_status']  # decision 1: contract columns, additions last
+
+# SCORE_SNOMED_20261128 item 4: comments of the score-concept columns (CC_SCORE_TYPES).
+CC_SCORE_COMMENTS = {
+    "score_display": "Readable name of the Medicus score type (SOFA, APACHE II ...); every score type has one.",
+    "score_snomed_code": "SNOMED CT concept for the score value (SOFA, APACHE II, APACHE III, SAPS II); NULL where "
+                         "SNOMED has no concept (LODS, CPIS, ICNARC, CCMDS organ support) or the row records no score.",
+    "score_snomed_display": "UK preferred term of score_snomed_code.",
+    "score_map_method": "rule where score_snomed_code was set from the governed score-type table; NULL otherwise.",
+    "score_map_rule_id": "SSN_CC_SCORE_TYPE_SNOMED_V1:<score_type> on mapped rows; NULL otherwise.",
+    "score_map_status": "mapped (a SNOMED concept exists), no_concept (SNOMED has none for this score), not_a_score "
+                        "(NONE_RECORDED) or unknown_score_type (a score type the table does not list yet).",
+}
+COMMENTS["clinical_critical_care_daily_score"]["columns"].update(CC_SCORE_COMMENTS)

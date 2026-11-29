@@ -34,19 +34,27 @@ CLINICAL_MATERNITY_CARE_CONTACT_SELECT = [
     '`source_display` AS `source_display`',
     '`care_contact_id` AS `care_contact_id`',
     '`attend_code` AS `attend_code`',
+    '`attend_display` AS `attend_display`',  # MSDS_DECODE_20261128
     '`consult_type` AS `consult_type`',
+    '`consult_type_display` AS `consult_type_display`',  # MSDS_DECODE_20261128
     '`contact_subject` AS `contact_subject`',
+    '`contact_subject_display` AS `contact_subject_display`',  # MSDS_DECODE_20261128
     '`medium` AS `medium`',
+    '`medium_display` AS `medium_display`',  # MSDS_DECODE_20261128
     '`duration` AS `duration`',
     '`admin_category` AS `admin_category`',
+    '`admin_category_display` AS `admin_category_display`',  # MSDS_DECODE_20261128
     '`gp_therapy_ind` AS `gp_therapy_ind`',
+    '`gp_therapy_ind_display` AS `gp_therapy_ind_display`',  # MSDS_DECODE_20261128
     '`cancel_datetime` AS `cancel_datetime`',
     '`cancel_reason` AS `cancel_reason`',
+    '`cancel_reason_display` AS `cancel_reason_display`',  # MSDS_DECODE_20261128
     '`replacement_offer_datetime` AS `replacement_offer_datetime`',
     '`replacement_appointment_datetime` AS `replacement_appointment_datetime`',
     '`organization_id` AS `organization_id`',
     '`site_id` AS `site_id`',
     '`location_code` AS `location_code`',
+    '`location_display` AS `location_display`',  # MSDS_DECODE_20261128
     '`pregnancy_id` AS `pregnancy_id`',
     '`journey_pregnancy_key` AS `journey_pregnancy_key`',
     '`source_link_status` AS `source_link_status`',
@@ -156,19 +164,27 @@ def gold_clinical_maternity_care_contact():
         '`source_display` AS `source_display`',
         '`care_contact_id` AS `care_contact_id`',
         '`attend_code` AS `attend_code`',
+        '`attend_display` AS `attend_display`',  # MSDS_DECODE_20261128
         '`consult_type` AS `consult_type`',
+        '`consult_type_display` AS `consult_type_display`',  # MSDS_DECODE_20261128
         '`contact_subject` AS `contact_subject`',
+        '`contact_subject_display` AS `contact_subject_display`',  # MSDS_DECODE_20261128
         '`medium` AS `medium`',
+        '`medium_display` AS `medium_display`',  # MSDS_DECODE_20261128
         '`duration` AS `duration`',
         '`admin_category` AS `admin_category`',
+        '`admin_category_display` AS `admin_category_display`',  # MSDS_DECODE_20261128
         '`gp_therapy_ind` AS `gp_therapy_ind`',
+        '`gp_therapy_ind_display` AS `gp_therapy_ind_display`',  # MSDS_DECODE_20261128
         '`cancel_datetime` AS `cancel_datetime`',
         '`cancel_reason` AS `cancel_reason`',
+        '`cancel_reason_display` AS `cancel_reason_display`',  # MSDS_DECODE_20261128
         '`replacement_offer_datetime` AS `replacement_offer_datetime`',
         '`replacement_appointment_datetime` AS `replacement_appointment_datetime`',
         '`organization_id` AS `organization_id`',
         '`site_id` AS `site_id`',
         '`location_code` AS `location_code`',
+        '`location_display` AS `location_display`',  # MSDS_DECODE_20261128
         '`pregnancy_id` AS `pregnancy_id`',
         '`journey_pregnancy_key` AS `journey_pregnancy_key`',
         '`source_link_status` AS `source_link_status`',
@@ -759,3 +775,30 @@ COMMENTS = {'_qc_clinical_maternity_care_contact': {'columns': {'admin_category'
                                               'release; complete-through month per release: '
                                               '6_mgmt.data_quality.release_finding (finding_code '
                                               'F2_complete_through).'}}
+
+# MSDS_DECODE_20261128: comments of the new columns (QC twin and public table).
+for _name in ('_qc_clinical_maternity_care_contact', 'clinical_maternity_care_contact'):
+    COMMENTS[_name]['columns'].update({'admin_category_display': 'NHS Data Dictionary description of admin_category (ADMINISTRATIVE CATEGORY '
+                           'CODE, MSDS M201040), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                           '15-02-2023); NULL when the code is not in that list.',
+ 'attend_display': 'NHS Data Dictionary description of attend_code (ATTENDED OR DID NOT ATTEND CODE, '
+                   'MSDS M201120), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); '
+                   'NULL when the code is not in that list.',
+ 'cancel_reason_display': 'NHS Data Dictionary description of cancel_reason (CARE CONTACT CANCELLATION '
+                          'REASON, MSDS M201140), from 3_lookup.omop.value_set_release (MSDS TOS '
+                          'v2.0.31, 15-02-2023); NULL when the code is not in that list.',
+ 'consult_type_display': 'NHS Data Dictionary description of consult_type (CONSULTATION TYPE, MSDS '
+                         'M201060), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); '
+                         'NULL when the code is not in that list.',
+ 'contact_subject_display': 'NHS Data Dictionary description of contact_subject (CARE CONTACT SUBJECT, '
+                            'MSDS M201070), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                            '15-02-2023); NULL when the code is not in that list.',
+ 'gp_therapy_ind_display': 'NHS Data Dictionary description of gp_therapy_ind (GROUP THERAPY INDICATOR, '
+                           'MSDS M201110), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                           '15-02-2023); NULL when the code is not in that list.',
+ 'location_display': 'NHS Data Dictionary description of location_code (ACTIVITY LOCATION TYPE CODE, '
+                     'MSDS M201090), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                     '15-02-2023); NULL when the code is not in that list.',
+ 'medium_display': 'NHS Data Dictionary description of medium (CONSULTATION MEDIUM USED, MSDS M201080), '
+                   'from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); NULL when the '
+                   'code is not in that list.'})

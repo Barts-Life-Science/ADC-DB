@@ -37,21 +37,32 @@ CLINICAL_BABY_DELIVERY_SELECT = [
     '`baby_person_id` AS `baby_person_id`',
     '`birth_order` AS `birth_order`',
     '`pregnancy_outcome` AS `pregnancy_outcome`',
+    '`pregnancy_outcome_display` AS `pregnancy_outcome_display`',  # MSDS_DECODE_20261128
     # INSR_W3 W3.05: passthrough: literal_0 retired; MSDS code 0 is a valid value (owner exception).
     "`delivery_method_code` AS `delivery_method_code`",
     '`phenotypic_sex` AS `phenotypic_sex`',
+    '`phenotypic_sex_display` AS `phenotypic_sex_display`',  # MSDS_DECODE_20261128
     '`gestation_length_birth` AS `gestation_length_birth`',
+    '`delivery_method_display` AS `delivery_method_display`',  # COREFIX_20261124 WS6
+    '`gestation_length_days` AS `gestation_length_days`',  # COREFIX_20261124 WS6 (range rule on the QC twin)
+    '`gestation_length_weeks` AS `gestation_length_weeks`',  # COREFIX_20261124 WS6
     '`birthweight` AS `birthweight`',
     '`apgar_5` AS `apgar_5`',
     '`baby_death_datetime` AS `baby_death_datetime`',
     '`first_feed_datetime` AS `first_feed_datetime`',
     '`first_feed_code` AS `first_feed_code`',
+    '`first_feed_display` AS `first_feed_display`',  # MSDS_DECODE_20261128
     '`first_feed_breast_milk_status` AS `first_feed_breast_milk_status`',
     '`breast_milk_status_discharge` AS `breast_milk_status_discharge`',
     '`skin_to_skin_ind` AS `skin_to_skin_ind`',
     '`baby_discharge_datetime` AS `baby_discharge_datetime`',
     '`delivery_org_site` AS `delivery_org_site`',
     '`birth_setting` AS `birth_setting`',
+    '`birth_setting_display` AS `birth_setting_display`',  # MSDS_DECODE_20261128
+    '`fetus_presentation` AS `fetus_presentation`',  # MSDS_DECODE_20261128
+    '`fetus_presentation_display` AS `fetus_presentation_display`',  # MSDS_DECODE_20261128
+    '`baby_ethnic_category` AS `baby_ethnic_category`',  # MSDS_DECODE_20261128
+    '`baby_ethnic_category_display` AS `baby_ethnic_category_display`',  # MSDS_DECODE_20261128
     '`birth_place_type` AS `birth_place_type`',
     '`midwifery_place_type` AS `midwifery_place_type`',
     '`labour_delivery_id` AS `labour_delivery_id`',
@@ -146,20 +157,31 @@ def gold_clinical_baby_delivery():
         '`baby_person_id` AS `baby_person_id`',
         '`birth_order` AS `birth_order`',
         '`pregnancy_outcome` AS `pregnancy_outcome`',
+        '`pregnancy_outcome_display` AS `pregnancy_outcome_display`',  # MSDS_DECODE_20261128
         '`delivery_method_code` AS `delivery_method_code`',
         '`phenotypic_sex` AS `phenotypic_sex`',
+        '`phenotypic_sex_display` AS `phenotypic_sex_display`',  # MSDS_DECODE_20261128
         '`gestation_length_birth` AS `gestation_length_birth`',
+        '`delivery_method_display` AS `delivery_method_display`',  # COREFIX_20261124 WS6
+        '`gestation_length_days` AS `gestation_length_days`',  # COREFIX_20261124 WS6 (range rule on the QC twin)
+        '`gestation_length_weeks` AS `gestation_length_weeks`',  # COREFIX_20261124 WS6
         '`birthweight` AS `birthweight`',
         '`apgar_5` AS `apgar_5`',
         '`baby_death_datetime` AS `baby_death_datetime`',
         '`first_feed_datetime` AS `first_feed_datetime`',
         '`first_feed_code` AS `first_feed_code`',
+        '`first_feed_display` AS `first_feed_display`',  # MSDS_DECODE_20261128
         '`first_feed_breast_milk_status` AS `first_feed_breast_milk_status`',
         '`breast_milk_status_discharge` AS `breast_milk_status_discharge`',
         '`skin_to_skin_ind` AS `skin_to_skin_ind`',
         '`baby_discharge_datetime` AS `baby_discharge_datetime`',
         '`delivery_org_site` AS `delivery_org_site`',
         '`birth_setting` AS `birth_setting`',
+        '`birth_setting_display` AS `birth_setting_display`',  # MSDS_DECODE_20261128
+        '`fetus_presentation` AS `fetus_presentation`',  # MSDS_DECODE_20261128
+        '`fetus_presentation_display` AS `fetus_presentation_display`',  # MSDS_DECODE_20261128
+        '`baby_ethnic_category` AS `baby_ethnic_category`',  # MSDS_DECODE_20261128
+        '`baby_ethnic_category_display` AS `baby_ethnic_category_display`',  # MSDS_DECODE_20261128
         '`birth_place_type` AS `birth_place_type`',
         '`midwifery_place_type` AS `midwifery_place_type`',
         '`labour_delivery_id` AS `labour_delivery_id`',
@@ -190,6 +212,12 @@ RULES = {
         mandatory=CLINICAL_BABY_DELIVERY_MANDATORY_RULES,
         advisory=CLINICAL_BABY_DELIVERY_ADVISORY_RULES,
         person_scope=CLINICAL_BABY_DELIVERY_PERSON_SCOPE_RULES,
+        # COREFIX_20261124 WS6: a gestation outside 22+0 to 45+0 weeks (154-315 days) is not plausible at birth; the
+        # value (and its weeks companion) is nulled, the row stays. Counted per release in release_rule_count.
+        value_rules={'gold.clinical.baby_delivery.gestation_length_days.corefix_gestation_range': {
+            'action': 'invalidate', 'column': 'gestation_length_days', 'companions': ['gestation_length_weeks'],
+            'match': '`gestation_length_days` < 154 OR `gestation_length_days` > 315',
+            'table': 'clinical_baby_delivery'}},
         lifecycle={'join_keys': ['patient_event_key'],
          'support_columns': ['identity_status',
                              'record_status',
@@ -839,3 +867,31 @@ COMMENTS = {'_qc_clinical_baby_delivery': {'columns': {'apgar_5': 'MSDS401 Apgar
                                      'complete-through month per release: '
                                      '6_mgmt.data_quality.release_finding (finding_code '
                                      'F2_complete_through).'}}
+
+# MSDS_DECODE_20261128: comments of the new columns (QC twin and public table).
+for _name in ('_qc_clinical_baby_delivery', 'clinical_baby_delivery'):
+    COMMENTS[_name]['columns'].update({'baby_ethnic_category': 'MSDS ETHNIC CATEGORY (BABY) (M401060) national code as submitted (bronze '
+                         'ETHNICCATEGORYBABY); its description is in the matching _display column.',
+ 'baby_ethnic_category_display': 'NHS Data Dictionary description of baby_ethnic_category (ETHNIC '
+                                 'CATEGORY (BABY), MSDS M401060), from 3_lookup.omop.value_set_release '
+                                 '(MSDS TOS v2.0.31, 15-02-2023); NULL when the code is not in that '
+                                 'list.',
+ 'birth_setting_display': 'NHS Data Dictionary description of birth_setting (MATERNITY CARE SETTING '
+                          '(ACTUAL PLACE OF BIRTH), MSDS M401180), from 3_lookup.omop.value_set_release '
+                          '(MSDS TOS v2.0.31, 15-02-2023); NULL when the code is not in that list.',
+ 'fetus_presentation': 'MSDS PRESENTATION OF FETUS AT ONSET OF LABOUR OR DELIVERY (M401130) national '
+                       'code as submitted (bronze FETUSPRESENTATION); its description is in the matching '
+                       '_display column.',
+ 'fetus_presentation_display': 'NHS Data Dictionary description of fetus_presentation (PRESENTATION OF '
+                               'FETUS AT ONSET OF LABOUR OR DELIVERY, MSDS M401130), from '
+                               '3_lookup.omop.value_set_release (MSDS TOS v2.0.31, 15-02-2023); NULL '
+                               'when the code is not in that list.',
+ 'first_feed_display': 'NHS Data Dictionary description of first_feed_code (BABY FIRST FEED BREAST MILK '
+                       'INDICATION CODE, MSDS M401210), from 3_lookup.omop.value_set_release (MSDS TOS '
+                       'v2.0.31, 15-02-2023); NULL when the code is not in that list.',
+ 'phenotypic_sex_display': 'NHS Data Dictionary description of phenotypic_sex (PERSON PHENOTYPIC SEX, '
+                           'MSDS M401050), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                           '15-02-2023); NULL when the code is not in that list.',
+ 'pregnancy_outcome_display': 'NHS Data Dictionary description of pregnancy_outcome (PREGNANCY OUTCOME, '
+                              'MSDS M401040), from 3_lookup.omop.value_set_release (MSDS TOS v2.0.31, '
+                              '15-02-2023); NULL when the code is not in that list.'})

@@ -12,6 +12,7 @@ human-gated promotion runbook and must never be introduced here implicitly.
 # RDE_REPAIR_20260901_BOUNDED_ANON
 # ANON_B1_PERF_20260904_V1
 # ANON_B1_MERGE_METRIC_20260905_V1
+# ANON_DRIFT_SETTLE_V1 (2026-11-28)
 import json
 import math
 import random
@@ -283,6 +284,20 @@ FEED_REGISTRY = {
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="A1 composite grain; A3 twin validates non-null uniqueness",
+    ),
+    # IQEMO_NOTES_FORMS_V1: iQemo patient notes (bronze cancer_iqemo_notes_forms, publish() MERGE keyed on
+    # PATIENT_NOTE_KEY, so the producer never replaces the table and the anon columns persist in place).
+    "iqemo_patient_note": dict(
+        table="4_prod.bronze.map_iqemo_patient_note",
+        key_cols=["PATIENT_NOTE_ID"],
+        text_cols={"NOTE_TEXT": "anon_note_text"},
+        eligibility="coalesce(trim(NOTE_TEXT), '') != ''",
+        person_routes=[("direct_person", "PERSON_ID")],
+        priority_col="ADC_UPDT",
+        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        batch_persons=100000, batch_unresolved_rows=100000,
+        grain_validated=True,
+        grain_evidence="Bronze grain PATIENT_NOTE_ID (cancer_iqemo_notes_forms preflight asserts source uniqueness; publish asserts key uniqueness)",
     ),
     "endobase_exam": dict(
         table="4_prod.bronze.map_endobase_exam_term",
@@ -1500,6 +1515,7 @@ def _record_drift_watermark(feed, through):
 
 
 def _encounters_of(persons):
+    """Encounters of the given persons: columns _e (encounter id) and _p (its person id)."""
     return (
         spark.table("4_prod.raw.mill_encounter")
         .select(
@@ -1507,19 +1523,24 @@ def _encounters_of(persons):
             F.col("PERSON_ID").cast("long").alias("_p"),
         )
         .join(persons, F.col("_p") == F.col("person_id"), "left_semi")
-        .select("_e")
     )
 
 
-def _rows_for_persons(cfg, source, persons):
-    """Return feed rows belonging to persons through any declared route."""
+def _rows_for_persons(cfg, source, persons, with_person=False):
+    """Return feed rows belonging to persons through any declared route.
+
+    with_person=True (ANON_DRIFT_SETTLE_V1) returns one row per (feed row, matched person) with that person in
+    `_matched_person_id`, so a caller can check the row against the person it was reached through. The route joins
+    run from the persons' side as before, so no row-key set is broadcast.
+    """
     matches = None
     for route_kind, spec in cfg["person_routes"]:
+        # Each route builds `keys` with the feed-side key `_k` and the person it belongs to `_kp`.
         if route_kind == "direct_person":
-            keys = persons.select(F.col("person_id").alias("_k"))
+            keys = persons.select(F.col("person_id").alias("_k"), F.col("person_id").alias("_kp"))
             condition = F.col(spec).cast("long") == F.col("_k")
         elif route_kind == "encounter":
-            keys = _encounters_of(persons).select(F.col("_e").alias("_k"))
+            keys = _encounters_of(persons).select(F.col("_e").alias("_k"), F.col("_p").alias("_kp"))
             condition = F.col(spec).cast("long") == F.col("_k")
         elif route_kind == "mill_event":
             events = spark.table("4_prod.raw.mill_clinical_event").select(
@@ -1529,10 +1550,10 @@ def _rows_for_persons(cfg, source, persons):
             )
             by_person = events.join(
                 persons, F.col("_p") == F.col("person_id"), "left_semi"
-            ).select("_k")
-            by_encounter = events.join(
-                _encounters_of(persons), "_e", "left_semi"
-            ).select("_k")
+            ).select("_k", F.col("_p").alias("_kp"))
+            by_encounter = events.drop("_p").join(
+                _encounters_of(persons), "_e", "inner"
+            ).select("_k", F.col("_p").alias("_kp"))
             keys = by_person.unionByName(by_encounter)
             condition = F.col(spec).cast("long") == F.col("_k")
         elif route_kind == "lookup":
@@ -1544,8 +1565,9 @@ def _rows_for_persons(cfg, source, persons):
                 lookup = lookup.join(
                     _encounters_of(persons),
                     F.col(spec["person"]).cast("long") == F.col("_e"),
-                    "left_semi",
+                    "inner",
                 )
+                person_of_key = F.col("_p")
             else:
                 person_keys = persons.select(
                     F.col("person_id").alias("_wanted_person_id")
@@ -1553,9 +1575,10 @@ def _rows_for_persons(cfg, source, persons):
                 lookup = lookup.join(
                     person_keys,
                     F.col(spec["person"]).cast("long") == F.col("_wanted_person_id"),
-                    "left_semi",
+                    "inner",
                 )
-            keys = lookup.select(F.col(spec["key"]).cast(key_type).alias("_k"))
+                person_of_key = F.col("_wanted_person_id")
+            keys = lookup.select(F.col(spec["key"]).cast(key_type).alias("_k"), person_of_key.alias("_kp"))
             condition = F.col(spec["source"]).cast(key_type) == F.col("_k")
         elif route_kind in {"mrn", "nhs", "mrn_nhs"}:
             identifiers = spark.table("4_prod.bronze.map_patient_identifier")
@@ -1567,17 +1590,40 @@ def _rows_for_persons(cfg, source, persons):
                 persons,
                 F.col("PERSON_ID").cast("long") == F.col("person_id"),
                 "left_semi",
-            ).select(F.upper(F.trim(F.col("ALIAS_VALUE"))).alias("_k"))
+            ).select(F.upper(F.trim(F.col("ALIAS_VALUE"))).alias("_k"),
+                     F.col("PERSON_ID").cast("long").alias("_kp"))
             condition = F.upper(F.trim(F.col(spec).cast("string"))) == F.col("_k")
         else:
             raise ValueError(f"unsupported person route: {route_kind}")
-        subset = source.join(keys.distinct(), condition, "left_semi")
+        if with_person:
+            subset = (
+                source.join(keys.distinct(), condition, "inner")
+                .withColumn("_matched_person_id", F.col("_kp"))
+                .drop("_k", "_kp")
+            )
+        else:
+            subset = source.join(keys.select("_k").distinct(), condition, "left_semi")
         matches = subset if matches is None else matches.unionByName(subset)
+    if with_person:
+        return matches.dropDuplicates([*cfg["key_cols"], "_matched_person_id"])
     return matches.dropDuplicates(cfg["key_cols"])
 
 
 def _drift_rows(feed, cfg, source):
-    """Anonymized rows whose person's identifier bundle changed since watermark."""
+    """Anonymized rows of persons whose identifier bundle changed since the watermark, not yet settled for it.
+
+    ANON_DRIFT_SETTLE_V1 (2026-11-28). Before this, every anonymized row of a changed person stayed drift until the
+    feed's drift watermark moved, and the watermark moves only when all drift fits inside the work cap. Rows a run
+    had already re-checked (rewritten, or acknowledged in anon_fingerprint_ack, which leaves anon_processed_at as it
+    was) were picked again by the next run, first in the slice. mill_blob_text sat at 37.5M drift rows from
+    2026-09-14: each capped run re-inspected the same top rows and anonymised almost nothing.
+
+    A row is settled for its person's current bundle when its own anon_identity_fingerprint is that bundle's
+    fingerprint, or when an acknowledgement holds that fingerprint for the row's exact published state: the same
+    test run_feed applies in needs_work. Settled rows are left out here, so each run's drift slice is real work and
+    the drift set shrinks run by run until it fits the cap and the watermark moves. A row reached through more than
+    one changed person is drift unless it is settled for every one of them (fails closed; resolution then decides).
+    """
     anonymized = source.where(F.col("anon_status") == "anonymized")
     if anonymized.limit(1).count() == 0:
         return anonymized.limit(0)
@@ -1589,7 +1635,36 @@ def _drift_rows(feed, cfg, source):
     )
     if changed.limit(1).count() == 0:
         return anonymized.limit(0)
-    return _rows_for_persons(cfg, anonymized, changed)
+    pairs = _rows_for_persons(cfg, anonymized, changed, with_person=True)
+    return _unsettled_drift(feed, cfg, pairs).drop("_matched_person_id").dropDuplicates(cfg["key_cols"])
+
+
+def _unsettled_drift(feed, cfg, pairs):
+    """The (row, matched person) pairs whose published identity is not settled for that person's current bundle."""
+    current = spark.table(f"{CONTROL_SCHEMA}.person_identifier_current").select(
+        F.col("person_id").alias("_matched_person_id"),
+        F.col("identity_fingerprint").alias("_drift_current_fingerprint"),
+    )
+    checked = (
+        pairs.join(current, "_matched_person_id", "left")
+        .withColumn("_row_key", _row_key_json(cfg))
+        .join(_acked_fingerprints(feed), "_row_key", "left")
+    )
+    # CASE, not OR: the state hash reads the wide text columns, so compute it only for rows with a matching ack.
+    settled = (
+        F.when(F.col("anon_identity_fingerprint").eqNullSafe(F.col("_drift_current_fingerprint")), F.lit(True))
+        .when(
+            F.col("_acked_identity_fingerprint").eqNullSafe(F.col("_drift_current_fingerprint"))
+            & F.col("_acked_identity_fingerprint").isNotNull(),
+            F.coalesce(F.col("_acked_state_hash") == _published_state_hash(cfg), F.lit(False)),
+        )
+        .otherwise(F.lit(False))
+    )
+    # A person with no current bundle (NULL fingerprint) never settles a row: resolution decides it in the slice.
+    settled = settled & F.col("_drift_current_fingerprint").isNotNull()
+    return checked.where(~settled).drop(
+        "_drift_current_fingerprint", "_row_key", "_acked_identity_fingerprint", "_acked_state_hash"
+    )
 
 
 def touch_rows(feed, rows):
@@ -2361,7 +2436,8 @@ def run_feed(feed):
             group["rows"] for group in resolved_groups + unresolved_groups
         )
         touched = touch_rows(feed, inspected_rows.where(~F.col("_needs_work") & F.col("_cheap")))
-        # Drift-only rows that needed no work keep their state: the drift watermark, not processed_at, selects them.
+        # Drift-only rows that needed no work keep their state. Since ANON_DRIFT_SETTLE_V1 _drift_rows leaves settled
+        # rows out, so this count is near 0 (a row settled between planning and inspection).
         drift_settled = int(inspected_rows.where(~F.col("_needs_work") & ~F.col("_cheap")).count())
         spark.createDataFrame(
             [(feed, "plan", json.dumps({
@@ -2476,4 +2552,3 @@ except Exception as exc:
 payload = {"action": ACTION, "feed": FEED, "run_id": RUN_ID, **result}
 print(json.dumps(payload, default=str, sort_keys=True))
 dbutils.notebook.exit(json.dumps(payload, default=str, sort_keys=True))
-

@@ -128,6 +128,62 @@ def _form_grouped():
     return _form_grouped_query()
 
 
+
+# IQEMO_NOTES_FORMS_V1: iQemo forms and checklists (bronze cancer_iqemo_notes_forms). One row per PatientAssessmentID
+# with its answers as an ordered VARIANT, the same shape as _form_grouped, so the iQemo arm of _form_canonical_pregate
+# (journey.py) reads it the way the PowerForm arm reads _form_grouped.
+SRC_IQEMO_FORM = "4_prod.bronze.map_iqemo_form"
+
+
+SRC_IQEMO_FORM_RESPONSE = "4_prod.bronze.map_iqemo_form_response"
+
+
+def _form_iqemo_grouped_query():
+    # Join each iQemo form to its answers and group them into the internal form payload. A form without answers
+    # keeps one row with an empty list (its answer struct is NULL, and collect_list skips NULLs).
+    f = read_source(SRC_IQEMO_FORM).alias("f")
+    r = read_source(SRC_IQEMO_FORM_RESPONSE).alias("r")
+    joined = f.join(r, f.PATIENT_ASSESSMENT_ID == r.PATIENT_ASSESSMENT_ID, "left")
+    response = F.when(r.PATIENT_ASSESSMENT_ITEM_SCORE_ID.isNotNull(), F.struct(
+        F.coalesce(r.ITEM_ORDER, F.lit(0)).cast("long").alias("sequence"),
+        r.PATIENT_ASSESSMENT_ITEM_SCORE_ID.cast("string").alias("response_id"),
+        r.SECTION.alias("section"),
+        r.ASSESSMENT_ITEM_ID.cast("string").alias("element_id"),
+        F.coalesce(r.ITEM_LABEL, r.ITEM_NAME).alias("element_label"),
+        r.ITEM_DATA_TYPE.alias("response_kind"),
+        F.coalesce(r.ANSWER_VALUES_JSON, r.DATA_VALUE).alias("response_value_text"),
+        r.VALUE_NUMBER.cast("decimal(38,10)").alias("response_value_number"),
+        r.VALUE_DATETIME.alias("response_value_datetime"),
+        r.ANSWER_OPTION_DESC.alias("response_coding_display"),
+        r.NOTES.alias("notes"),
+    ))
+    return joined.groupBy(f.PATIENT_ASSESSMENT_ID).agg(
+        F.max(f.PERSON_ID).alias("PERSON_ID"),
+        F.max(f.MRN).alias("MRN"),
+        F.max(f.NHS_Number).alias("NHS_Number"),
+        F.max(f.ASSESSMENT_TYPE_ID).alias("ASSESSMENT_TYPE_ID"),
+        F.max(f.ASSESSMENT_TYPE_NAME).alias("ASSESSMENT_TYPE_NAME"),
+        F.max(f.ASSESSMENT_DT_TM).alias("ASSESSMENT_DT_TM"),
+        F.parse_json(F.to_json(F.sort_array(F.collect_list(response)))).alias("responses"),
+        F.count(r.PATIENT_ASSESSMENT_ITEM_SCORE_ID).cast("long").alias("response_row_count"),
+        F.sum(F.when(r.PATIENT_ASSESSMENT_ITEM_SCORE_ID.isNotNull() & r.DATA_VALUE.isNull(), F.lit(1))
+              .otherwise(F.lit(0))).cast("long").alias("empty_response_row_count"),
+        F.max(F.greatest(f.SOURCE_DATE_UPDATED, f.SOURCE_DATE_CREATED, r.SOURCE_DATE_UPDATED, r.SOURCE_DATE_CREATED))
+         .alias("source_update_timestamp"),
+        F.max(f.ADC_UPDT).alias("form_loaded_at"),
+        F.max(r.ADC_UPDT).alias("response_loaded_at"),
+    )
+
+
+@materialized_view(
+    name=_n("journey_clinical._form_iqemo_grouped"),
+    refresh_policy="auto",
+)
+def _form_iqemo_grouped():
+    # Build the declared dataset: Internal top-level aggregate of iQemo forms with their ordered answers.
+    return _form_iqemo_grouped_query()
+
+
 # Clinical /  qc form
 @materialized_view(
     name=_n("journey_clinical._qc_form"),

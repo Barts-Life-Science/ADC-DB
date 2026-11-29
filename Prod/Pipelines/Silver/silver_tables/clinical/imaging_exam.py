@@ -99,10 +99,22 @@ def imaging_exam_lifecycle():
     return (spark.read.table(_n("journey_clinical._qc_imaging_exam"))).select(*IMAGING_EXAM_LIFECYCLE_COLUMNS)
 
 
+def _exam_nicip_code(df):
+    """COREFIX_20261124 WS3: exam_nicip_code, the NICIP code of the exam where the mapping establishes one: the
+    source code itself for a trud.nicip.* rule (the source code is a NICIP code), and the single NICIP code a
+    nicip:*:exact:* name match records in its status reason. A substitute match lists several codes and stays NULL."""
+    rule = F.coalesce(F.col("exam_map_rule_id"), F.lit(""))
+    reason = F.coalesce(F.col("exam_map_status_reason"), F.lit(""))
+    code = (F.when(rule.startswith("trud.nicip."), F.col("exam_source_code"))
+            .when(rule.rlike("^nicip:[a-z_]+:exact:") & reason.rlike("^[A-Z0-9]+$"), reason))
+    return df.withColumn("exam_nicip_code", code.cast("string"))
+
+
 def _finish_imaging_exam(df):
     """imaging_exam: per-row finish step, moved verbatim from _cross_qc_finish (silver_journey_shared.py:1271)."""
     # SDI_DICOM_MODALITY_V1: keyed on the row's linked PACS examination
     df = _sdi_imaging_modality(df)
+    df = _exam_nicip_code(df)   # COREFIX_20261124 WS3
     return df
 
 
@@ -770,7 +782,8 @@ COMMENTS = {'_clinical_imaging_exam_metadata': {'columns': {'activity_date': 'Pr
                                                         'the Millennium NHS Imaging category '
                                                         '(NHSI_MODALITY_CATEGORY). Not a DICOM code; see '
                                                         'modality_dicom_code.',
-                                       'modality_dicom_code': 'DICOM Modality (0008,0060) defined term. '
+                                       'exam_nicip_code': 'NICIP code of the exam where the mapping establishes one (COREFIX_20261124): the source code for a NICIP-coded exam (rule trud.nicip.*), else the single NICIP code an exact NICIP name match records (nicip:*:exact:*). NULL when no NICIP code is established or a substitute match names several.',
+                                             'modality_dicom_code': 'DICOM Modality (0008,0060) defined term. '
                                                               'PACS: MODALITY when it is a DICOM term. '
                                                               "Millennium: the linked PACS examination's "
                                                               'acquisition modality, else the bronze '
@@ -976,5 +989,6 @@ COMMENTS = {'_clinical_imaging_exam_metadata': {'columns': {'activity_date': 'Pr
                                                                 'populated by the current source '
                                                                 'projections; null does not mean identity '
                                                                 'was not withheld.'},
-                           'table': 'One PACS examination/study from the governed bronze landing with report '
-                                    'linkage.'}}
+                           'table': 'One imaging examination: a PACS examination/study, or a Millennium radiology exam '
+                                    '(one row per order; a report-document event is kept only when no exam event '
+                                    'shares its exam reference, COREFIX_20261124), with report linkage.'}}

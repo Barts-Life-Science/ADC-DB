@@ -295,6 +295,12 @@ CLINICAL_CONDITION_STAGE_SELECT += [  # INSR_W3 W3.12: silver columns new in thi
     '`m_stage` AS `m_stage`',
     '`stage_text` AS `stage_text`',
     '`stage_rule_id` AS `stage_rule_id`',
+    '`histology_code` AS `histology_code`',  # IQEMO_CLINICAL_V1
+    '`histology_display` AS `histology_display`',  # IQEMO_CLINICAL_V1
+    '`differentiation_display` AS `differentiation_display`',  # IQEMO_CLINICAL_V1
+    '`morphology_behaviour_display` AS `morphology_behaviour_display`',  # IQEMO_CLINICAL_V1
+    '`metastatic_site` AS `metastatic_site`',  # IQEMO_CLINICAL_V1
+    '`event_time_source` AS `event_time_source`',  # IQEMO_CLINICAL_V1
 ]
 
 
@@ -413,6 +419,12 @@ def gold_clinical_condition_stage():
         '`m_stage` AS `m_stage`',  # INSR_W3 W3.12
         '`stage_text` AS `stage_text`',  # INSR_W3 W3.12
         '`stage_rule_id` AS `stage_rule_id`',  # INSR_W3 W3.12
+        '`histology_code` AS `histology_code`',  # IQEMO_CLINICAL_V1
+        '`histology_display` AS `histology_display`',  # IQEMO_CLINICAL_V1
+        '`differentiation_display` AS `differentiation_display`',  # IQEMO_CLINICAL_V1
+        '`morphology_behaviour_display` AS `morphology_behaviour_display`',  # IQEMO_CLINICAL_V1
+        '`metastatic_site` AS `metastatic_site`',  # IQEMO_CLINICAL_V1
+        '`event_time_source` AS `event_time_source`',  # IQEMO_CLINICAL_V1
     )
     return _s3_flatten_gold_public(df, "clinical_condition_stage")
 
@@ -785,6 +797,12 @@ RULES = {
             '`m_stage` AS `m_stage`',
             '`stage_text` AS `stage_text`',
             '`stage_rule_id` AS `stage_rule_id`',
+            '`histology_code` AS `histology_code`',  # IQEMO_CLINICAL_V1
+            '`histology_display` AS `histology_display`',  # IQEMO_CLINICAL_V1
+            '`differentiation_display` AS `differentiation_display`',  # IQEMO_CLINICAL_V1
+            '`morphology_behaviour_display` AS `morphology_behaviour_display`',  # IQEMO_CLINICAL_V1
+            '`metastatic_site` AS `metastatic_site`',  # IQEMO_CLINICAL_V1
+            '`event_time_source` AS `event_time_source`',  # IQEMO_CLINICAL_V1
         ],
         public_steps=(_public_steps_clinical_condition_stage,)),
 }
@@ -1394,3 +1412,34 @@ COMMENTS = {'_qc_clinical_condition': {'columns': {'abatement_datetime': 'Source
                                        'complete-through month per release: '
                                        '6_mgmt.data_quality.release_finding (finding_code '
                                        'F2_complete_through).'}}
+
+
+# IQEMO_CLINICAL_V1: comments for the iQemo tumour-detail columns of condition stage (as in silver).
+for _entry in ('_qc_clinical_condition_stage', 'clinical_condition_stage'):
+    COMMENTS[_entry]['columns'].update({'differentiation_display': 'Tumour differentiation (grade) as recorded in iQemo. iQemo rows only. '
+                            'IQEMO_CLINICAL_V1.',
+ 'event_time_source': 'Which time event_datetime holds on an iQemo row: diagnosis_date (the recorded '
+                      'diagnosis date, about 1% of rows) or record_created (when the diagnosis was entered). '
+                      'NULL on ARIA and Millennium rows. IQEMO_CLINICAL_V1.',
+ 'histology_code': 'ICD-O-3 morphology code of the tumour histology. iQemo rows only (bronze '
+                   'map_iqemo_diagnosis_staging.HISTOLOGY_ICDO3_CODE); NULL on ARIA and Millennium rows. '
+                   'IQEMO_CLINICAL_V1.',
+ 'histology_display': 'Histology description as recorded in iQemo. iQemo rows only. IQEMO_CLINICAL_V1.',
+ 'm_stage': 'M category as recorded (iQemo records the category without the M). NULL on ARIA rows.',
+ 'metastatic_site': 'Metastatic site as recorded in iQemo (free text). iQemo rows only. IQEMO_CLINICAL_V1.',
+ 'morphology_behaviour_display': 'Morphology behaviour (benign, in situ, malignant ...) as recorded in '
+                                 'iQemo. iQemo rows only. IQEMO_CLINICAL_V1.',
+ 'n_stage': 'N category as recorded (iQemo records the category without the N). NULL on ARIA rows.',
+ 'stage_rule_id': 'URO_TNM_EVENTCD_V1 or PTNM_REGEX_V1 (Millennium), or IQEMO_DIAGNOSIS_ICD10_V1 (iQemo: '
+                  'sub-diagnosis ICD-10, else the diagnosis default code, else its category). NULL on ARIA '
+                  'rows.',
+ 'stage_source_id': 'Clinical EVENT_ID or pathology report_version_id (Millennium), or the iQemo '
+                    'EpisodediagnosisID. NULL on ARIA rows.',
+ 'stage_source_kind': 'URO_TNM_EVENT or PATH_REPORT_PTNM (Millennium, bronze '
+                      'map_cancer_stage_mill.SOURCE_KIND, INSR W1.14), or iqemo_episode_diagnosis '
+                      '(IQEMO_CLINICAL_V1). NULL on ARIA rows.',
+ 'stage_text': 'The matched statement or the event result text (Millennium), or the recorded T, N and M '
+               'joined as "T3 N1 M0" (iQemo). NULL on ARIA rows.',
+ 't_stage': 'T category as recorded (e.g. T2a, Tis, Tx; iQemo records the category without the T). NULL on '
+            'ARIA rows.'})
+    COMMENTS[_entry]['table'] = 'One staging assertion: an ARIA diagnosis-and-staging record (frozen source), a Millennium TNM statement (Uro TNM event or pathology report pTNM, INSR W1.14) or an iQemo diagnosis on a SACT treatment episode (ICD-10, TNM as recorded, stage group, histology; IQEMO_CLINICAL_V1), with its source identifiers and staging details.'

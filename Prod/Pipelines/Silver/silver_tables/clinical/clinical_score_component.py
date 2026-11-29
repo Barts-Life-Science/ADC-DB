@@ -8,9 +8,10 @@ Generated once by INSR R3 (release INSR_20261029); edit this file directly from 
 
 
 import pyspark.sql.functions as F
+from pyspark.sql import Window
 from silver_core.cross_qc import _s3_direct_axis
-from silver_core.journey_core import _n, _usable_code, axis_columns, spark
-from silver_tables._common.journey import _s3_lookup_axis
+from silver_core.journey_core import _n, _usable_code, axis_columns, read_source, spark
+from silver_tables._common.journey import _iqemo_score_canonical, _s3_lookup_axis
 
 
 from silver_core.table_spec import (CrossQc, CrossQcBinding, TableCollector, ValuePolicy,
@@ -24,6 +25,50 @@ dp = COLLECT
 
 
 SRC_S3B_SCORE_COMPONENT_MAP = "3_lookup.omop.score_component_snomed_map"
+# SCORE_SNOMED_20261128 item 3: the bronze score lane's resolutions, reused for a component that is the score itself.
+SRC_R1_RESOLUTION = "3_lookup.omop.mapping_resolution"
+SCORE_AXIS_REUSE_RULE = "SCORE_COMPONENT_REUSES_SCORE_AXIS_V1"
+# The mapped fields of the axis contract (journey_core.axis_columns less the three source fields, which every
+# component keeps from its own row).
+_MAPPED_FIELDS = [c[len("component_"):] for c in axis_columns("component")][3:]
+
+
+def _score_axis_by_code():
+    """One score-lane mapping per (source system, source code, normalised display) from mapping_resolution: the map the
+    parent clinical_clinical_score row carries for the same code. A code keyed under two displays keeps one row per
+    display; ties inside a display go to the row with a SNOMED code, then the lowest map_key (deterministic)."""
+    r = read_source(SRC_R1_RESOLUTION).where((F.col("lane_id") == "score") & (F.col("component_index") == 1))
+    r = r.withColumn("_sa_display", F.lower(F.trim(F.regexp_replace(F.coalesce("source_display", F.lit("")), r"\s+", " "))))
+    rank = Window.partitionBy("source_system", "source_code", "_sa_display").orderBy(
+        F.col("snomed_code").isNull().asc(), F.col("map_key").asc_nulls_last())
+    r = r.withColumn("_sa_rn", F.row_number().over(rank)).where(F.col("_sa_rn") == 1)
+    return r.select(F.col("source_system").alias("_sa_system"), F.col("source_code").alias("_sa_code"), "_sa_display",
+                    *[F.col(field).alias(f"_sa_{field}") for field in _MAPPED_FIELDS])
+
+
+def _reuse_score_axis(result):
+    """SCORE_SNOMED_20261128 item 3 (2026-11-28 audit): a single-component score repeats the score's own code as its
+    component (EWS Total, NEWS Total, PEWS Total, Waterlow ...), but the component lookup is keyed separately and has
+    no row for most of them, so 41% of components were no_candidate although the score axis maps the same code.
+    Where the component has no SNOMED code and the score lane maps the same (system, code, display) to one, every
+    mapped field of the component axis is taken from that resolution (method, rule id, version, cosine and status
+    included, so gold's admission gate decides exactly as for the score); the reason names the reuse rule."""
+    display = F.lower(F.trim(F.regexp_replace(F.coalesce("coding_display", F.lit("")), r"\s+", " ")))
+    joined = result.join(
+        _score_axis_by_code(),
+        (F.col("coding_system") == F.col("_sa_system")) & (F.col("coding_code") == F.col("_sa_code"))
+        & (display == F.col("_sa_display")), "left")
+    # The flag is frozen in a column before any field is overwritten: an expression over component_snomed_code would
+    # re-resolve against the overwritten column on the next withColumn (feedback: predicate re-resolves).
+    joined = joined.withColumn("_sa_reuse", F.col("component_snomed_code").isNull() & F.col("_sa_snomed_code").isNotNull())
+    reuse = F.col("_sa_reuse")
+    for field in _MAPPED_FIELDS:
+        value = F.col(f"_sa_{field}")
+        if field == "map_status_reason":
+            value = F.concat_ws("; ", F.lit(f"{SCORE_AXIS_REUSE_RULE}: score-axis map of the same code reused"), value)
+        joined = joined.withColumn(f"component_{field}",
+                                   F.when(reuse, value).otherwise(F.col(f"component_{field}")))
+    return joined.drop(*[c for c in joined.columns if c.startswith("_sa_")])
 
 
 # Clinical / clinical score component
@@ -55,7 +100,12 @@ def clinical_score_component():
         "patient_event_key", "event_id", "doc_response_key", "source_object",
         F.col("source_code").alias("_score_source_code"), "_components_json", "loaded_at",
     )
-    parents = numeric.unionByName(promoted).where(_usable_code(F.col("_score_source_code")))
+    # IQEMO_CLINICAL_V1: the iQemo graded criteria, one component each (journey._iqemo_score_canonical).
+    iqemo = _iqemo_score_canonical().select(
+        "patient_event_key", "event_id", "doc_response_key", "source_object",
+        F.col("source_code").alias("_score_source_code"), "_components_json", "loaded_at",
+    )
+    parents = numeric.unionByName(promoted).unionByName(iqemo).where(_usable_code(F.col("_score_source_code")))
     component_schema = (
         "array<struct<sequence:bigint,component_id:string,coding_system:string,"
         "coding_code:string,coding_display:string,value_number:decimal(38,10),"
@@ -93,6 +143,7 @@ def clinical_score_component():
         component_key, allow_split=False, model_name="clinical_score_component",
         row_key="patient_event_key",
     )
+    result = _reuse_score_axis(result)   # SCORE_SNOMED_20261128 item 3
     return result.drop("_score_source_code").select(*CLINICAL_SCORE_COMPONENT_PUBLIC_COLUMNS)
 
 

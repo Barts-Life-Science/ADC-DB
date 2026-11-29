@@ -30,6 +30,7 @@ from silver_core.journey_core import (
     subject_key_with_system,
 )
 from silver_core.value_policy import drop_time_only
+from silver_core.journey_core import R1C   # IQEMO_CLINICAL_V1: lane STRUCT type for the iQemo arms' absent lanes
 
 
 S3B_INFERIOR_RULE_PATTERNS = (
@@ -942,13 +943,20 @@ def _maternity_diagnosis_canonical():
     return _maternity_diagnosis_canonical_pregate().where(_usable_code(F.col("source_code")))
 
 
-def _mill_radiology_exam_grain(s, drop_doc):
-    """One Millennium radiology exam row per ORDER_ID among the mdoc (231) / Radiology (234) rows: Radiology first,
-    then mdoc, then lowest EVENT_ID. Rows of other classes and rows without an ORDER_ID are kept as they are.
-    drop_doc removes the DOC (224) report-document rows (off unless W2_08_probe shows they are the same exams)."""
+def _mill_radiology_exam_grain(s):
+    """One Millennium radiology exam row per exam.
+
+    COREFIX_20261124 WS3 (Ben, 2026-11-24: one row per imaging exam): a report-document row (class 224) is dropped
+    when an exam row (mdoc 231 or Radiology 234) shares its REF_EXAM_KEY, because both describe the same exam
+    (11.26M REF_EXAM_KEYs had both, so exams counted twice); a 224 row with no exam row is kept as the only record
+    of its exam. Then one row per ORDER_ID among the 231/234 rows: Radiology first, then mdoc, then lowest EVENT_ID.
+    Rows of other classes and rows without an ORDER_ID are kept as they are."""
     event_class = F.col("EVENT_CLASS_CD").cast("bigint")
-    if drop_doc:
-        s = s.where(F.coalesce(event_class, F.lit(0)) != 224)
+    exam_keys = (s.where(event_class.isin(231, 234) & F.col("REF_EXAM_KEY").isNotNull())
+                 .select(F.col("REF_EXAM_KEY").alias("_exam_ref_key")).distinct())
+    documents = (s.where(F.coalesce(event_class, F.lit(0)) == 224)
+                 .join(exam_keys, F.col("REF_EXAM_KEY") == F.col("_exam_ref_key"), "left_anti"))
+    s = s.where(F.coalesce(event_class, F.lit(0)) != 224).unionByName(documents)
     in_collapse = F.col("ORDER_ID").isNotNull() & event_class.isin(231, 234)
     rank = Window.partitionBy("ORDER_ID").orderBy(
         F.when(event_class == 234, 0).otherwise(1).asc(), F.col("EVENT_ID").asc_nulls_last())
@@ -961,13 +969,16 @@ def _mill_radiology_exam_canonical_pregate(integration=False):
     # Normalize mill radiology exam source rows before the downstream admission filter so
     # excluded evidence remains countable.
     # INSR_W2 W2.08 (L4500): one exam row per order. mdoc (231) and Radiology (234) are two representations of one
-    # exam: Radiology preferred. DOC-class (224) rows are dropped only when drop_doc (P7_L4500 / W2_08_arms).
-    s = _mill_radiology_exam_grain(read_source(SRC_RADIOLOGY_EVENT), drop_doc=False)
+    # exam: Radiology preferred. COREFIX_20261124 WS3: a DOC-class (224) row is dropped when an exam row shares its
+    # REF_EXAM_KEY (see _mill_radiology_exam_grain).
+    s = _mill_radiology_exam_grain(read_source(SRC_RADIOLOGY_EVENT))
     event_id = stable_id("imaging_exam:mill", s.EVENT_ID)
     skey, ssys = subject_key_with_system(
         [("urn:cerner:person_id", s.PERSON_ID)], SRC_RADIOLOGY_EVENT, s.EVENT_ID
     )
-    source_code = _code_or_display(s.EXAM_TYPE_CODE, s.EVENT_TITLE_TEXT)
+    # COREFIX_20261124 WS3: EXAM_TYPE_CODE is parsed on class 234 only; EXAM_CODE_FROM_REF (the reference exam's code,
+    # equal to it wherever both exist) fills the other classes. Same expression as the bronze R1 arm.
+    source_code = _code_or_display(F.coalesce(s.EXAM_TYPE_CODE, s.EXAM_CODE_FROM_REF), s.EVENT_TITLE_TEXT)
     status = (
         F.when(F.coalesce(s.IN_ERROR_IND, F.lit(False)), F.lit("entered-in-error"))
         .otherwise(F.coalesce(s.RESULT_STATUS_DESC, F.lit("available")))
@@ -1720,6 +1731,18 @@ def _pathology_result_with_accession_encounter(results):
     return results.join(link, results.source_parent_key == link._enc_parent_key, "left").drop("_enc_parent_key")
 
 
+# PATH_XARM_20261128: bronze accession and report times mix clocks: Cerner members are UTC, TFC LIMS members are local wall clock
+# stored as is (bronze TZ_LOCAL_V1 knows this and builds correct *_local companions). Measured 2026-11-28: for one
+# accession held by both arms, TFC sample_dt is exactly 1 h later than Cerner's in summer (135,400 of 136,367), equal
+# in winter. So the UTC instant is rebuilt from the local companion unless the value is already consistent with it
+# (a true UTC value, which keeps its own precision in the repeated autumn hour).
+def _pathology_utc(utc_col, local_col):
+    """UTC instant of a pathology accession / report / order time from its bronze value and local companion."""
+    consistent = F.from_utc_timestamp(utc_col, "Europe/London") == local_col
+    return F.when(local_col.isNull() | F.coalesce(consistent, F.lit(False)), utc_col) \
+        .otherwise(F.to_utc_timestamp(local_col, "Europe/London"))
+
+
 SRC_PATHOLOGY_ACCESSION = "4_prod.bronze.map_pathology_accession"
 
 
@@ -1745,7 +1768,10 @@ def _pathology_specimen_canonical(carry_source_namespace=False):
          .when(F.col("person_resolution_status") == "conflicting", F.lit("provisional"))
          .otherwise(F.lit("unresolved")).alias("identity_status"),
         *_pathology_encounter(F.col("accession_encounter_id"), F.col("accession_encounter_conflict")),
-        _clamped_ts(F.coalesce("sample_dt", "request_dt", "report_dt")).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce("sample_dt", "request_dt", "report_dt"),
+                                   F.coalesce(F.coalesce("sample_dt_local", "request_dt_local", "report_dt_local"),
+                               F.from_utc_timestamp(F.coalesce("sample_dt", "request_dt", "report_dt"),
+                                                    "Europe/London")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         # INSR_W2 W2.07 (L3636, P5f): the discipline=other branch arrives with no *_local values; derive them.
         _clamped_ts(F.coalesce(F.coalesce("sample_dt_local", "request_dt_local", "report_dt_local"),
@@ -1869,7 +1895,8 @@ def _pathology_report_series_canonical():
          .otherwise(F.lit("unresolved")).alias("identity_status"),
         *_pathology_encounter(F.col("v.accession_encounter_id"), F.col("v.accession_encounter_conflict"),
                               own=F.col("v.source_encounter_id")),
-        _clamped_ts(F.col("v.issued_dt")).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.col("v.issued_dt"),
+                                   F.col("v.issued_dt_local"))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.col("v.issued_dt_local")).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -1934,6 +1961,45 @@ def _bbr_non_clinical_test(s):
             | F.coalesce(display.rlike(BBR_NON_CLINICAL_DISPLAY_RE), F.lit(False)))
 
 
+# PATH_XARM_20261128: TFC (map_pathology source_table 'raw') result times are local wall-clock time stored as if UTC: in British
+# Summer Time a TFC result is one hour later than the Cerner copy of the same result (measured 2026-11-28: 1,033,605 of
+# 1,033,687 July pairs differ by exactly +1 h, none in winter). Convert the TFC local time from Europe/London to UTC;
+# Cerner times are already UTC. The *_local columns are unchanged.
+def _pathology_result_utc(s, utc_col, local_col):
+    """UTC instant of a pathology result time: TFC rows from their local wall clock, Cerner rows as they are."""
+    return F.when(s.source_table == "raw", F.to_utc_timestamp(F.coalesce(local_col, utc_col), "Europe/London")) \
+        .otherwise(utc_col)
+
+
+# PATH_XARM_20261128: comment and interpretation lines are published as results under the test's code. Their role comes from
+# 3_lookup.omop.pathology_result_line_role (rule candidates, Opus-verified), read once per graph build into a literal map (no join, so the
+# MV stays incremental); a line not listed is 'result'.
+SRC_PATHOLOGY_LINE_ROLE = "3_lookup.omop.pathology_result_line_role"
+_PATHOLOGY_LINE_ROLES = {}
+
+
+def _pathology_line_role_key(arm, code, display):
+    """Key of the line-role lookup: arm (TFC / CERNER) | code | display lower-cased with single spaces."""
+    return F.concat_ws("|", arm, code, F.lower(F.trim(F.regexp_replace(display, r"\s+", " "))))
+
+
+def _pathology_result_line_role(s):
+    """result / comment / interpretation of one map_pathology row."""
+    if "__loaded__" not in _PATHOLOGY_LINE_ROLES:
+        for r in (read_source(SRC_PATHOLOGY_LINE_ROLE).where(F.col("status") == "active")
+                  .select("line_key", "line_role").collect()):
+            _PATHOLOGY_LINE_ROLES[r["line_key"]] = r["line_role"]
+        _PATHOLOGY_LINE_ROLES["__loaded__"] = "result"
+    roles = {k: v for k, v in _PATHOLOGY_LINE_ROLES.items() if k != "__loaded__"}
+    arm = F.when(s.source_table == "raw", F.lit("TFC")).otherwise(F.lit("CERNER"))
+    key = _pathology_line_role_key(arm, F.coalesce(s.code, s.EVENT_CD.cast("string")),
+                                   F.coalesce(s.description, s.EVENT_CD_DISPLAY))
+    if not roles:
+        return F.lit("result")
+    pairs = [x for k, v in sorted(roles.items()) for x in (F.lit(k), F.lit(v))]
+    return F.coalesce(F.element_at(F.create_map(*pairs), key), F.lit("result"))
+
+
 def _pathology_result_canonical_pregate(source_df=None, include_parent_links=False,
                                         include_accession_encounter=False):
     # Normalize pathology result source rows before the downstream admission filter so excluded
@@ -1968,8 +2034,8 @@ def _pathology_result_canonical_pregate(source_df=None, include_parent_links=Fal
          .otherwise(F.lit("unresolved")).alias("identity_status"),
         *_pathology_encounter(F.col("_link_accession_encounter_id"), F.col("_link_accession_encounter_conflict"),
                               own=s.ENCNTR_ID),
-        _clamped_ts(s.measurement_datetime).alias("event_datetime"),
-        _clamped_ts(s.event_end_dt_tm).alias("event_end_datetime"),
+        _clamped_ts(_pathology_result_utc(s, s.measurement_datetime, s.measurement_datetime_local)).alias("event_datetime"),  # PATH_XARM_20261128
+        _clamped_ts(_pathology_result_utc(s, s.event_end_dt_tm, s.event_end_dt_tm_local)).alias("event_end_datetime"),  # PATH_XARM_20261128
         _clamped_ts(s.measurement_datetime_local).alias("event_datetime_local"),
         _clamped_ts(s.event_end_dt_tm_local).alias("event_end_datetime_local"),
         F.coalesce(s.code_system, F.lit("urn:barts:pathology:test")).alias("source_coding_system"),
@@ -2015,6 +2081,7 @@ def _pathology_result_canonical_pregate(source_df=None, include_parent_links=Fal
         s.test_mapping_match_type, s.test_mapping_rule_id, s.canonical_ucum_code,  # SDI_PATH_V1
         s.value_canonical.cast("decimal(38,10)").alias("value_canonical"), s.canonical_conversion,  # SDI_PATH_V1
         _bbr_non_clinical_test(s).alias("non_clinical_test_ind"),  # BBR_FOLDIN_V1 BBR-9b
+        _pathology_result_line_role(s).alias("result_line_role"),  # PATH_XARM_20261128
         s.range_low.cast("decimal(38,10)").alias("reference_range_low"),
         s.range_high.cast("decimal(38,10)").alias("reference_range_high"),
         s.normalcy.alias("interpretation_code"), s.result_growth_grade.alias("polarity"),
@@ -2081,11 +2148,12 @@ def _pathology_requested_test_canonical_pregate():
          ("https://fhir.nhs.uk/Id/nhs-number", F.col("evidence_nhs"))],
         SRC_PATHOLOGY_REQUESTED_TEST, F.col("requested_test_occurrence_id"),
     )
-    source_code = F.coalesce(F.col("wkg_code"), F.col("order_mnemonic"))
-    system_uri = (
-        F.when(F.col("source_system") == "TFC_LIMS", F.lit("urn:barts:pathology:wkg-tlc"))
-        .otherwise(F.lit("urn:cerner:order-mnemonic"))
-    )
+    # COREFIX_20261124 WS5: the requested test's own code. TFC: the test-list code (tlc_code) under
+    # urn:barts:pathology:tfc-tlc (wkg_code, the work group, stays in its own column and feeds the panel-id test
+    # below); Cerner: the order mnemonic. Same expression as the native_pathology_order lane (mapping_native.py).
+    tfc = F.col("source_system") == "TFC_LIMS"
+    source_code = F.when(tfc, F.col("tlc_code")).otherwise(F.col("order_mnemonic"))
+    system_uri = F.when(tfc, F.lit("urn:barts:pathology:tfc-tlc")).otherwise(F.lit("urn:cerner:order-mnemonic"))
     # BBR_FOLDIN_V1 (SCT follow-up F-iv): test_snomed_code holds SNOMED concept IDs only. The NLMC codes and Barts
     # panel ids TFC put in the same source field move to their own coded column (test_local_code, test_code_system)
     # instead of being NULLed at gold. A panel id is '1' + the work-group code + a panel suffix.
@@ -2110,7 +2178,8 @@ def _pathology_requested_test_canonical_pregate():
          .when(F.col("person_resolution_status") == "conflicting", F.lit("provisional"))
          .otherwise(F.lit("unresolved")).alias("identity_status"),
         *_pathology_encounter(F.col("accession_encounter_id"), F.col("accession_encounter_conflict")),
-        _clamped_ts(F.coalesce("_acc_request_dt", "_acc_sample_dt")).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce("_acc_request_dt", "_acc_sample_dt"),
+                                   F.coalesce("_acc_request_dt_local", "_acc_sample_dt_local"))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce("_acc_request_dt_local", "_acc_sample_dt_local")).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2220,8 +2289,9 @@ def _genomic_test_canonical_pregate():
         skey.alias("subject_key"), ssys.alias("subject_id_system"),
         *_identity_mapped_columns(),
         *_pathology_encounter_v2(F.col("accession_encounter_id"), F.col("accession_encounter_conflict"), F.col("_window_encounter_id"), F.col("_window_method")),
-        _clamped_ts(F.coalesce(F.col("r._rv_issued_dt"), F.col("_acc_sample_dt"),
-                               F.col("_acc_request_dt"))).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce(F.col("r._rv_issued_dt"), F.col("_acc_sample_dt"),
+                               F.col("_acc_request_dt")),
+                                   F.coalesce(F.col("r._rv_issued_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce(F.col("r._rv_issued_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local"))).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2391,8 +2461,9 @@ def _genomic_result_canonical_pregate():
         skey.alias("subject_key"), ssys.alias("subject_id_system"),
         *_identity_mapped_columns(),
         *_pathology_encounter_v2(F.col("accession_encounter_id"), F.col("accession_encounter_conflict"), F.col("_window_encounter_id"), F.col("_window_method")),
-        _clamped_ts(F.coalesce(F.col("r._rv_issued_dt"), F.col("_acc_sample_dt"),
-                               F.col("_acc_request_dt"))).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce(F.col("r._rv_issued_dt"), F.col("_acc_sample_dt"),
+                               F.col("_acc_request_dt")),
+                                   F.coalesce(F.col("r._rv_issued_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce(F.col("r._rv_issued_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local"))).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2498,8 +2569,9 @@ def _indication_canonical_pregate():
         skey.alias("subject_key"), ssys.alias("subject_id_system"),
         *_identity_mapped_columns(),
         *_pathology_encounter(F.col("accession_encounter_id"), F.col("accession_encounter_conflict")),
-        _clamped_ts(F.coalesce(F.col("_acc_report_dt"), F.col("_acc_sample_dt"),
-                               F.col("_acc_request_dt"))).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce(F.col("_acc_report_dt"), F.col("_acc_sample_dt"),
+                               F.col("_acc_request_dt")),
+                                   F.coalesce(F.col("_acc_report_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce(F.col("_acc_report_dt_local"), F.col("_acc_sample_dt_local"), F.col("_acc_request_dt_local"))).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2569,8 +2641,9 @@ def _micro_isolate_canonical_pregate():
         skey.alias("subject_key"), ssys.alias("subject_id_system"),
         *_identity_mapped_columns(),
         *_pathology_encounter(F.col("accession_encounter_id"), F.col("accession_encounter_conflict")),
-        _clamped_ts(F.coalesce(F.col("_acc_sample_dt"), F.col("_acc_report_dt"),
-                               F.col("_acc_request_dt"))).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce(F.col("_acc_sample_dt"), F.col("_acc_report_dt"),
+                               F.col("_acc_request_dt")),
+                                   F.coalesce(F.col("_acc_sample_dt_local"), F.col("_acc_report_dt_local"), F.col("_acc_request_dt_local")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce(F.col("_acc_sample_dt_local"), F.col("_acc_report_dt_local"), F.col("_acc_request_dt_local"))).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2654,8 +2727,9 @@ def _susceptibility_canonical_pregate():
         skey.alias("subject_key"), ssys.alias("subject_id_system"),
         *_identity_mapped_columns(),
         *_pathology_encounter(F.col("accession_encounter_id"), F.col("accession_encounter_conflict")),
-        _clamped_ts(F.coalesce(F.col("_acc_sample_dt"), F.col("_acc_report_dt"),
-                               F.col("_acc_request_dt"))).alias("event_datetime"),
+        _clamped_ts(_pathology_utc(F.coalesce(F.col("_acc_sample_dt"), F.col("_acc_report_dt"),
+                               F.col("_acc_request_dt")),
+                                   F.coalesce(F.col("_acc_sample_dt_local"), F.col("_acc_report_dt_local"), F.col("_acc_request_dt_local")))).alias("event_datetime"),  # PATH_XARM_20261128
         F.lit(None).cast("timestamp").alias("event_end_datetime"),
         _clamped_ts(F.coalesce(F.col("_acc_sample_dt_local"), F.col("_acc_report_dt_local"), F.col("_acc_request_dt_local"))).alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
@@ -2712,7 +2786,7 @@ def _susceptibility_canonical():
 SRC_PATHOLOGY_ANTIMICROBIAL_SUSCEPTIBILITY = "4_prod.bronze.map_pathology_antimicrobial_susceptibility"
 
 
-def _form_canonical_pregate():
+def _form_powerform_canonical_pregate():
     # Normalize form source rows before the downstream admission filter so excluded evidence
     # remains countable.
     grouped = spark.read.table(_n("journey_clinical._form_grouped"))
@@ -2772,6 +2846,63 @@ def _form_canonical_pregate():
         F.lit(SRC_FORM_ACTIVITY).alias("_source_table"),
         F.col("DCP_FORMS_ACTIVITY_ID").cast("string").alias("_source_row_id"),
     )
+
+
+
+SRC_IQEMO_FORM = "4_prod.bronze.map_iqemo_form"
+
+
+def _form_iqemo_canonical_pregate():
+    # IQEMO_NOTES_FORMS_V1: iQemo forms and checklists, the second clinical_form arm. The form type is the iQemo
+    # assessment type; times are UK wall clock (event_datetime in UTC, *_local as recorded). Deleted forms never
+    # arrive (read_source drops ACTIVE_IND 0), so every row is active. iQemo has no encounter, organisation or
+    # Millennium practitioner on a form, and no reconciliation counts (they are 0).
+    g = spark.read.table(_n("journey_clinical._form_iqemo_grouped"))
+    row_id = g.PATIENT_ASSESSMENT_ID.cast("string")
+    skey, ssys, status = _iqemo_subject(g, SRC_IQEMO_FORM, row_id)
+    authored = _iqemo_utc(g.ASSESSMENT_DT_TM)
+    type_code = g.ASSESSMENT_TYPE_ID.cast("string")
+    loaded_at = F.coalesce(F.greatest("form_loaded_at", "response_loaded_at"), F.col("form_loaded_at"))
+    return g.select(
+        stable_id("form:iqemo:assessment", g.PATIENT_ASSESSMENT_ID).alias("patient_event_key"),
+        F.lit(None).cast("bigint").alias("dcp_forms_activity_id"),
+        skey.alias("subject_key"), ssys.alias("subject_id_system"),
+        g.PERSON_ID.cast("bigint").alias("person_id"), status.alias("identity_status"),
+        F.lit(None).cast("bigint").alias("encounter_id"),
+        authored.alias("event_datetime"), F.lit(None).cast("timestamp").alias("event_end_datetime"),
+        g.ASSESSMENT_DT_TM.alias("event_datetime_local"), F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
+        F.lit("urn:iqemo:assessment-type").alias("source_coding_system"),
+        type_code.alias("source_code"), g.ASSESSMENT_TYPE_NAME.alias("source_display"),
+        type_code.alias("form_type_code"), g.ASSESSMENT_TYPE_NAME.alias("form_type_display"),
+        F.lit(None).cast("string").alias("form_status_code"), F.lit(None).cast("string").alias("form_status_display"),
+        authored.alias("authored_datetime"), F.lit(None).cast("timestamp").alias("completed_datetime"),
+        F.lit(None).cast("bigint").alias("performed_practitioner_id"),
+        F.lit(None).cast("bigint").alias("organization_id"),
+        F.col("responses"),
+        F.col("response_row_count"), F.col("response_row_count").alias("active_response_row_count"),
+        F.col("empty_response_row_count"),
+        F.lit(0).cast("long").alias("invalid_response_row_count"),
+        F.lit(0).cast("long").alias("matched_response_row_count"),
+        F.lit(0).cast("long").alias("unmatched_response_row_count"),
+        F.lit(False).alias("context_conflict_ind"), F.lit(False).alias("context_quarantined_ind"),
+        F.lit("active").alias("record_status"),
+        authored.alias("record_status_effective_from"),
+        F.lit(None).cast("timestamp").alias("record_status_effective_to"),
+        F.lit(None).cast("string").alias("confidentiality_code"),
+        F.lit(None).cast("boolean").alias("vip_ind"),
+        F.lit(None).cast("boolean").alias("withheld_identity_ind"),
+        F.lit("iqemo_form").alias("source_feed"),
+        F.date_format(loaded_at, "yyyyMMddHHmmss").alias("load_batch_id"),
+        F.col("source_update_timestamp"), loaded_at.alias("loaded_at"),
+        F.lit("iqemo").alias("_source_system"),
+        F.lit(SRC_IQEMO_FORM).alias("_source_table"),
+        row_id.alias("_source_row_id"),
+    )
+
+
+def _form_canonical_pregate():
+    # IQEMO_NOTES_FORMS_V1: the PowerForm arm (unchanged) and the iQemo arm, with identical columns.
+    return _form_powerform_canonical_pregate().unionByName(_form_iqemo_canonical_pregate())
 
 
 def _form_canonical():
@@ -2889,12 +3020,107 @@ def _vital_sign_canonical():
     return _vital_sign_canonical_pregate().where(_usable_code(F.col("source_code")))
 
 
+# ==== IQEMO_CLINICAL_V1: iQemo arms of the shared clinical tables (bronze cancer_pipeline / cancer_iqemo_clinical) ====
+# iQemo stores UK wall-clock times: event_datetime is that time as a UTC instant, event_datetime_local the time as
+# recorded (a date-only diagnosis date is kept as recorded in both, as the ARIA arm does). Identity as the phase-1
+# iQemo tables: person_id when the cancer_pipeline link resolved it, else provisional on an MRN or NHS number.
+SRC_IQEMO_DIAGNOSIS = "4_prod.bronze.map_iqemo_diagnosis_staging"
+SRC_IQEMO_MEASUREMENT = "4_prod.bronze.map_iqemo_patient_measurement"
+SRC_IQEMO_TOXICITY = "4_prod.bronze.map_iqemo_toxicity_grade"
+
+
+def _iqemo_subject(s, source, row_id):
+    """(subject_key, subject_id_system, identity_status) of an iQemo row: person, else MRN, else NHS number."""
+    skey, ssys = subject_key_with_system(
+        [("urn:cerner:person_id", s.PERSON_ID), ("urn:barts:mrn", s.MRN),
+         ("https://fhir.nhs.uk/Id/nhs-number", s.NHS_Number)], source, row_id)
+    status = (F.when(s.PERSON_ID.isNotNull(), F.lit("resolved"))
+              .when(_present(s.MRN) | _present(s.NHS_Number), F.lit("provisional")).otherwise(F.lit("unresolved")))
+    return skey, ssys, status
+
+
+def _iqemo_utc(local_time):
+    """A UK wall-clock time as a UTC instant."""
+    return F.to_utc_timestamp(local_time, "Europe/London")
+
+
+def _iqemo_record_status(s):
+    """active, or retracted for an iQemo delete still present in bronze (read_source drops ACTIVE_IND 0 rows)."""
+    return F.when(F.coalesce(s.ACTIVE_IND, F.lit(1)) == 0, F.lit("retracted")).otherwise(F.lit("active"))
+
+
+def _null_lane(lane_id):
+    """The three silver R1 columns of a lane the iQemo bronze table does not carry, as typed NULLs."""
+    return [F.lit(None).cast(R1C.axis_struct_ddl(True)).alias(f"_r1_{lane_id}_mapping"),
+            F.lit(None).cast("string").alias(f"_r1_{lane_id}_map_key"),
+            F.lit(None).cast("string").alias(f"_r1_{lane_id}_components_json")]
+
+
+def _bronze_lane(s, lane_id):
+    """The three silver R1 columns of a lane from the bronze row (mapping STRUCT, key, components)."""
+    up = lane_id.upper()
+    return [s[f"{up}_MAPPING"].alias(f"_r1_{lane_id}_mapping"), s[f"{up}_MAP_KEY"].alias(f"_r1_{lane_id}_map_key"),
+            s[f"{up}_MAP_COMPONENTS_JSON"].alias(f"_r1_{lane_id}_components_json")]
+
+
+def _iqemo_vital_canonical():
+    # IQEMO_CLINICAL_V1: iQemo weight, height, BMI and body surface area, one row per measure of a measurement
+    # record. The bridge is the measure name plus its fixed SNOMED id (bronze IQEMO_MEASUREMENT_CODE_V1), the same
+    # bridge the R1 arm keyed (mapping_inputs_manual.iqemo_vital_bridge); vital and unit lanes come from bronze.
+    s = read_source(SRC_IQEMO_MEASUREMENT)
+    row_id = F.concat_ws(":", s.PATIENT_MEASUREMENT_ID.cast("string"), s.MEASURE)
+    skey, ssys, status = _iqemo_subject(s, SRC_IQEMO_MEASUREMENT, row_id)
+    when = s.DATE_RECORDED
+    return s.select(
+        stable_id("vital_sign:iqemo", s.PATIENT_MEASUREMENT_ID, s.MEASURE).alias("patient_event_key"),
+        F.lit(None).cast("bigint").alias("event_id"), F.lit(None).cast("string").alias("doc_response_key"),
+        F.lit(None).cast("bigint").alias("source_dcp_forms_activity_id"),
+        F.lit("iqemo_patient_measurement").alias("source_object"),
+        skey.alias("subject_key"), ssys.alias("subject_id_system"), s.PERSON_ID.cast("bigint").alias("person_id"),
+        status.alias("identity_status"), F.lit(None).cast("bigint").alias("encounter_id"),
+        _iqemo_utc(when).alias("event_datetime"), F.lit(None).cast("timestamp").alias("event_end_datetime"),
+        when.alias("event_datetime_local"), F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
+        F.lit("urn:barts:iqemo:measurement").alias("source_coding_system"),
+        s.MEASURE.alias("source_code"), s.MEASURE_DISPLAY.alias("source_display"),
+        codeable_concept(
+            coding_obj(F.lit("urn:barts:iqemo:measurement"), s.MEASURE, s.MEASURE_DISPLAY, True),
+            coding_obj(F.lit(SNOMED_URI), s.SNOMED_CODE, s.MEASURE_DISPLAY, False,
+                       "bronze.map_iqemo_patient_measurement", None),
+        ).alias("vital_code"),
+        *_bronze_lane(s, "vital"), *_bronze_lane(s, "vital_unit"), *_null_lane("vital_method"),
+        *_null_lane("vital_body_site"), *_null_lane("vital_interpretation"),
+        s.VALUE_NUMBER.cast("decimal(38,10)").alias("value_number"), F.lit(None).cast("string").alias("value_text"),
+        s.UNIT.alias("unit_source_value"), F.lit(None).cast("string").alias("unit_concept_id"),
+        F.lit(None).cast("decimal(38,10)").alias("reference_range_low"),
+        F.lit(None).cast("decimal(38,10)").alias("reference_range_high"),
+        F.lit(None).cast("string").alias("method_code"), F.lit(None).cast("string").alias("method_display"),
+        F.lit(None).cast("string").alias("body_site_code"), F.lit(None).cast("string").alias("body_site_display"),
+        F.lit(None).cast("string").alias("interpretation_code"),
+        F.lit(None).cast("string").alias("interpretation_display"),
+        F.lit(None).cast("string").alias("result_status_code"), F.lit(None).cast("string").alias("result_status_display"),
+        F.lit(None).cast("bigint").alias("performer_practitioner_id"),
+        s.PATIENT_MEASUREMENT_ID.cast("string").alias("source_form_key"),
+        F.lit(None).cast("string").alias("promotion_rule_id"),
+        _iqemo_record_status(s).alias("record_status"), when.alias("record_status_effective_from"),
+        F.lit(None).cast("timestamp").alias("record_status_effective_to"),
+        F.lit(None).cast("string").alias("confidentiality_code"), F.lit(None).cast("boolean").alias("vip_ind"),
+        F.lit(None).cast("boolean").alias("withheld_identity_ind"),
+        F.lit("iqemo_patient_measurement").alias("source_feed"),
+        F.date_format(s.ADC_UPDT, "yyyyMMddHHmmss").alias("load_batch_id"),
+        s.ADC_UPDT.alias("source_update_timestamp"), s.ADC_UPDT.alias("loaded_at"),
+        F.lit("iqemo").alias("_source_system"), F.lit(SRC_IQEMO_MEASUREMENT).alias("_source_table"),
+        row_id.alias("_source_row_id"),
+        F.lit(None).cast("string").alias("_omop_code"), F.lit(None).cast("string").alias("_omop_display"),
+    ).select(*VITAL_STAGE_COLUMNS)
+
+
 def _vital_sign_canonical_pregate():
     # Normalize vital sign source rows before the downstream admission filter so excluded
     # evidence remains countable.
     numeric = spark.read.table(_n("journey_clinical._numeric_vital_sign"))
     promoted = _promoted_vital_from_stage()
-    return numeric.unionByName(promoted).unionByName(_registry_vital_canonical(), allowMissingColumns=True)
+    return (numeric.unionByName(promoted).unionByName(_registry_vital_canonical(), allowMissingColumns=True)
+            .unionByName(_iqemo_vital_canonical(), allowMissingColumns=True))   # IQEMO_CLINICAL_V1
 
 
 # contract v2: retain the full canonical shape for internal reuse.
@@ -2973,12 +3199,68 @@ def _clinical_score_canonical():
     return _clinical_score_canonical_pregate().where(_usable_code(F.col("source_code")))
 
 
+def _iqemo_score_display(s):
+    """'<assessment type>: <criterion>' (the display the R1 arm keyed, mapping_inputs_manual.iqemo_score_display)."""
+    return F.concat_ws(": ", s.ASSESSMENT_TYPE_NAME, s.ASSESSMENT_ITEM_NAME)
+
+
+def _iqemo_score_canonical():
+    # IQEMO_CLINICAL_V1: one score per graded iQemo criterion (Common Toxicity Criteria, UKONS, CTCAE ...): the
+    # grade is value_number, the grade label its unit, the assessment its source_form_key, and one component (the
+    # criterion and its grade) for clinical_score_component.
+    s = read_source(SRC_IQEMO_TOXICITY)
+    row_id = s.PATIENT_ASSESSMENT_ITEM_SCORE_ID.cast("string")
+    skey, ssys, status = _iqemo_subject(s, SRC_IQEMO_TOXICITY, row_id)
+    when = s.ASSESSMENT_DT_TM
+    display = _iqemo_score_display(s)
+    code = s.ASSESSMENT_ITEM_ID.cast("string")
+    component = F.struct(
+        F.lit(1).cast("long").alias("sequence"), row_id.alias("component_id"),
+        F.lit("urn:barts:iqemo:assessment-item").alias("coding_system"), code.alias("coding_code"),
+        display.alias("coding_display"), s.GRADE.cast("decimal(38,10)").alias("value_number"),
+        F.lit(None).cast("string").alias("value_text"), F.lit(None).cast("string").alias("unit"))
+    return s.select(
+        stable_id("clinical_score:iqemo", s.PATIENT_ASSESSMENT_ITEM_SCORE_ID).alias("patient_event_key"),
+        F.lit(None).cast("bigint").alias("event_id"), F.lit(None).cast("string").alias("doc_response_key"),
+        F.lit(None).cast("bigint").alias("source_dcp_forms_activity_id"),
+        F.lit("iqemo_toxicity_grade").alias("source_object"),
+        skey.alias("subject_key"), ssys.alias("subject_id_system"), s.PERSON_ID.cast("bigint").alias("person_id"),
+        status.alias("identity_status"), F.lit(None).cast("bigint").alias("encounter_id"),
+        _iqemo_utc(when).alias("event_datetime"), F.lit(None).cast("timestamp").alias("event_end_datetime"),
+        when.alias("event_datetime_local"), F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
+        F.lit("urn:barts:iqemo:assessment-item").alias("source_coding_system"),
+        code.alias("source_code"), display.alias("source_display"),
+        codeable_concept(coding_obj(F.lit("urn:barts:iqemo:assessment-item"), code, display, True)).alias("score_code"),
+        *_bronze_lane(s, "score"),
+        display.alias("score_name"), s.GRADE.cast("decimal(38,10)").alias("value_number"),
+        F.lit(None).cast("string").alias("value_text"), s.GRADE_LABEL.alias("unit_source_value"),
+        F.lit(None).cast("string").alias("unit_concept_id"),
+        F.lit(1).cast("long").alias("component_count"),
+        F.lit(None).cast("string").alias("interpretation_code"), F.lit(None).cast("string").alias("interpretation_display"),
+        F.lit(None).cast("string").alias("result_status_code"), F.lit(None).cast("string").alias("result_status_display"),
+        F.lit(None).cast("bigint").alias("performer_practitioner_id"),
+        s.PATIENT_ASSESSMENT_ID.cast("string").alias("source_form_key"),
+        F.lit(None).cast("string").alias("promotion_rule_id"),
+        _iqemo_record_status(s).alias("record_status"), when.alias("record_status_effective_from"),
+        F.lit(None).cast("timestamp").alias("record_status_effective_to"),
+        F.lit(None).cast("string").alias("confidentiality_code"), F.lit(None).cast("boolean").alias("vip_ind"),
+        F.lit(None).cast("boolean").alias("withheld_identity_ind"),
+        F.lit("iqemo_toxicity_grade").alias("source_feed"),
+        F.date_format(s.ADC_UPDT, "yyyyMMddHHmmss").alias("load_batch_id"),
+        s.ADC_UPDT.alias("source_update_timestamp"), s.ADC_UPDT.alias("loaded_at"),
+        F.lit("iqemo").alias("_source_system"), F.lit(SRC_IQEMO_TOXICITY).alias("_source_table"),
+        row_id.alias("_source_row_id"),
+        F.lit(None).cast("string").alias("_omop_code"), F.lit(None).cast("string").alias("_omop_display"),
+        F.to_json(F.array(component)).alias("_components_json"),
+    ).select(*SCORE_STAGE_COLUMNS)
+
+
 def _clinical_score_canonical_pregate():
     # Normalize clinical score source rows before the downstream admission filter so excluded
     # evidence remains countable.
     numeric = spark.read.table(_n("journey_clinical._numeric_clinical_score"))
     promoted = _promoted_score_from_stage()
-    return numeric.unionByName(promoted)
+    return numeric.unionByName(promoted).unionByName(_iqemo_score_canonical())   # IQEMO_CLINICAL_V1
 
 
 def _medication_admin_canonical_pregate():
@@ -4240,6 +4522,82 @@ def _elective_access_comment_document_canonical():
     )
 
 
+SRC_IQEMO_NOTE = "4_prod.bronze.map_iqemo_patient_note"
+
+
+def _iqemo_note_document_canonical():
+    # IQEMO_NOTES_FORMS_V1: iQemo patient notes (nursing, pharmacy, scheduling, imported notes and replies), every
+    # non-blank note (Ben 2026-11-27). The document type is the note category (a reply takes the category of the note
+    # it answers; bronze NOTE_CATEGORY_SOURCE). iQemo times are UK wall clock. Like every other lane, the anonymised
+    # text stays in bronze (anon_note_text, anonymisation feed iqemo_patient_note); document_text_anonymised is NULL.
+    s = read_source(SRC_IQEMO_NOTE).where(F.trim(F.col("NOTE_TEXT")) != "").alias("s")
+    row_id = s.PATIENT_NOTE_ID.cast("string")
+    event_id = stable_id("document:iqemo_patient_note", s.PATIENT_NOTE_ID)
+    skey, ssys, status = _iqemo_subject(s, SRC_IQEMO_NOTE, row_id)
+    system = F.lit("urn:iqemo:patient-note-category")
+    is_reply = s.REPLY_TO_PATIENT_NOTE_ID.isNotNull()
+    # The note's own category id; a reply without one is coded REPLY, anything else UNCATEGORISED.
+    source_code = F.coalesce(s.NOTE_CATEGORY_ID.cast("string"),
+                             F.when(is_reply, F.lit("REPLY")), F.lit("UNCATEGORISED"))
+    category = F.coalesce(s.NOTE_CATEGORY_DESC, F.lit("Note"))
+    source_display = F.when(is_reply & s.NOTE_CATEGORY_ID.isNull(), F.concat(category, F.lit(" (reply)"))).otherwise(category)
+    event_time_local = s.SOURCE_DATE_CREATED
+    author = s.AUTHOR_USER_ID.cast("string")
+    record_status = _iqemo_record_status(s)
+    return s.select(
+        event_id.alias("patient_event_id"), event_id.alias("fact_row_id"),
+        skey.alias("subject_key"), ssys.alias("subject_id_system"),
+        s.PERSON_ID.cast("bigint").alias("person_id"), status.alias("identity_status"),
+        F.lit(None).cast("bigint").alias("encounter_id"),
+        _iqemo_utc(event_time_local).alias("event_datetime"), F.lit(None).cast("timestamp").alias("event_end_datetime"),
+        event_time_local.alias("event_datetime_local"), F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
+        system.alias("source_coding_system"), source_code.alias("source_code"), source_display.alias("source_display"),
+        codeable_concept_json(coding_obj(system, source_code, source_display, True)).alias("_document_type_json"),
+        F.concat_ws(" — ", F.concat(F.lit("iQemo "), F.lower(source_display)), s.NOTE_SUBJECT).alias("title"),
+        F.lit(None).cast("string").alias("author_practitioner_id"),
+        F.when(author.isNotNull(), F.lit("note_author")).alias("author_role"),
+        F.lit(None).cast("string").alias("service_id"),
+        record_status.alias("status_code"),
+        s.ROW_HASH.cast("string").alias("version_id"),
+        s.NOTE_TEXT.alias("document_text"), F.lit("[]").alias("_sections_json"),
+        F.lit("iqemo-note-native-v1").alias("parser_version"),
+        F.lit(None).cast("string").alias("decompressor_version"),
+        F.lit(None).cast("string").alias("post_processor_version"),
+        F.lit("text/plain").alias("content_type"), F.lit("UTF-8").alias("encoding"),
+        F.sha2(s.NOTE_TEXT, 256).alias("text_sha256"),
+        F.length(s.NOTE_TEXT).cast("long").alias("text_length"),
+        record_status.alias("record_status"),
+        s.SOURCE_DATE_CREATED.alias("record_status_effective_from"),
+        F.lit(None).cast("timestamp").alias("record_status_effective_to"),
+        F.lit(None).cast("string").alias("confidentiality_code"),
+        F.lit(None).cast("boolean").alias("vip_ind"),
+        F.lit(None).cast("boolean").alias("withheld_identity_ind"),
+        F.lit("null").alias("_sensitivity_labels_json"),
+        F.lit("clinical_note").alias("document_class"),
+        F.lit("iQemo").alias("contributor_system"),
+        F.lit(None).cast("string").alias("succession_status"),
+        s.REPLY_TO_PATIENT_NOTE_ID.cast("string").alias("source_parent_event_id"),
+        F.when(is_reply, F.lit("reply_to")).alias("parent_relation"),
+        F.lit(None).cast("string").alias("source_parent_display"),
+        F.lit(None).cast("string").alias("source_parent_title"),
+        F.lit(None).cast("string").alias("source_parent_tag"),
+        F.lit(None).cast("string").alias("source_tag"),
+        F.lit(None).cast("string").alias("source_record_status"),
+        F.lit(None).cast("string").alias("document_text_anonymised"),
+        F.lit(False).alias("text_is_anonymised"),
+        system.alias("_label_system"), source_code.alias("_label_key"),
+        F.lit("iqemo_patient_note").alias("source_feed"),
+        F.date_format(s.ADC_UPDT, "yyyyMMddHHmmss").alias("load_batch_id"),
+        F.coalesce(s.SOURCE_DATE_UPDATED, s.SOURCE_DATE_CREATED).alias("source_update_timestamp"),
+        s.ADC_UPDT.alias("loaded_at"),
+        F.lit("iqemo").alias("_source_system"), F.lit(SRC_IQEMO_NOTE).alias("_source_table"),
+        row_id.alias("_source_row_id"), F.lit(None).cast("string").alias("_raw_content_sha256"),
+        F.when(s.PERSON_ID.isNotNull(), F.lit("direct")).otherwise(F.lit("none")).alias("_linkage_route"),
+        F.when(author.isNotNull(), F.lit("urn:iqemo:user-id")).alias("_author_id_system"),
+        author.alias("_author_source_id"),
+    )
+
+
 def _document_canonical():
     # Assemble normalized document rows for downstream dataset builders, preserving the existing
     # source and identity rules.
@@ -4252,6 +4610,8 @@ def _document_canonical():
         .unionByName(_document_lane(_elective_access_comment_document_canonical()).select(*DOCUMENT_LANE_COLUMNS))
         .unionByName(_document_lane(_neonatal_narrative_document_canonical()).select(*DOCUMENT_LANE_COLUMNS))
         .unionByName(_document_lane(_pathology_report_document_canonical()).select(*DOCUMENT_LANE_COLUMNS))
+        # IQEMO_NOTES_FORMS_V1: the iQemo patient note lane
+        .unionByName(_document_lane(_iqemo_note_document_canonical()).select(*DOCUMENT_LANE_COLUMNS))
     )
     return _document_prsb_enrich(union)
 
@@ -5890,10 +6250,60 @@ def _condition_stage_mill_pregate():
     )
 
 
+def _condition_stage_iqemo_pregate():
+    # IQEMO_CLINICAL_V1: iQemo diagnoses on treatment episodes, the third condition stage arm. source_code is the
+    # ICD-10 code (bronze IQEMO_DIAGNOSIS_ICD10_V1), stage_of_disease the stage group in ARIA's form ("Stage III"),
+    # the TNM columns as recorded. Bridge as the R1 arm keyed it (mapping_inputs_manual.iqemo_stage_bridge).
+    s = read_source(SRC_IQEMO_DIAGNOSIS)
+    row_id = s.EPISODE_DIAGNOSIS_ID.cast("string")
+    skey, ssys, status = _iqemo_subject(s, SRC_IQEMO_DIAGNOSIS, row_id)
+    dated = s.EVENT_TIME_SOURCE == "diagnosis_date"
+    event_time = F.when(dated, s.EVENT_DT_TM).otherwise(_iqemo_utc(s.EVENT_DT_TM))
+    icd10 = F.lit("http://hl7.org/fhir/sid/icd-10")
+    return s.select(
+        stable_id("condition_stage:iqemo", s.EPISODE_DIAGNOSIS_ID).alias("patient_event_key"),
+        skey.alias("subject_key"), ssys.alias("subject_id_system"), s.PERSON_ID.cast("bigint").alias("person_id"),
+        status.alias("identity_status"), F.lit(None).cast("bigint").alias("encounter_id"),
+        event_time.alias("event_datetime"), F.lit(None).cast("timestamp").alias("event_end_datetime"),
+        s.EVENT_DT_TM.alias("event_datetime_local"), F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
+        icd10.alias("source_coding_system"), s.ICD10_CODE.alias("source_code"), s.DIAGNOSIS_DISPLAY.alias("source_display"),
+        codeable_concept(
+            coding_obj(icd10, s.ICD10_CODE, s.DIAGNOSIS_DISPLAY, True),
+            coding_obj(F.lit(SNOMED_URI), F.coalesce(s.SUB_DIAGNOSIS_SNOMED_CODE, s.DIAGNOSIS_SNOMED_CODE),
+                       s.DIAGNOSIS_DISPLAY, False, "bronze.map_iqemo_diagnosis_staging", None),
+        ).alias("stage_code"),
+        s["STAGE_DIAGNOSIS_MAPPING"].alias("_r1_stage_diagnosis_mapping"),
+        s["STAGE_DIAGNOSIS_MAP_KEY"].alias("_r1_stage_diagnosis_map_key"),
+        s["STAGE_DIAGNOSIS_MAP_COMPONENTS_JSON"].alias("_r1_stage_diagnosis_components_json"),
+        s["STAGE_GROUP_MAPPING"].alias("_r1_stage_group_mapping"),
+        s["STAGE_GROUP_MAP_KEY"].alias("_r1_stage_group_map_key"),
+        s["STAGE_GROUP_MAP_COMPONENTS_JSON"].alias("_r1_stage_group_components_json"),
+        s.STAGE_OF_DISEASE.alias("stage_of_disease"),
+        s.DIAGNOSIS_DATE.alias("onset_datetime"),
+        s.link_status.alias("person_link_status"),
+        F.lit("iqemo_episode_diagnosis").alias("stage_source_kind"), row_id.alias("stage_source_id"),
+        s.T_STAGE.alias("t_stage"), s.N_STAGE.alias("n_stage"), s.M_STAGE.alias("m_stage"),
+        s.TNM_TEXT.alias("stage_text"), F.lit("IQEMO_DIAGNOSIS_ICD10_V1").alias("stage_rule_id"),
+        s.ROW_HASH.alias("source_row_hash"),
+        s.HISTOLOGY_ICDO3_CODE.alias("histology_code"), s.HISTOLOGY_DESC.alias("histology_display"),
+        s.DIFFERENTIATION_DESC.alias("differentiation_display"),
+        s.MORPHOLOGY_BEHAVIOUR_DESC.alias("morphology_behaviour_display"),
+        s.METASTATIC_SITE.alias("metastatic_site"), s.EVENT_TIME_SOURCE.alias("event_time_source"),
+        _iqemo_record_status(s).alias("record_status"),
+        s.SOURCE_DATE_CREATED.alias("record_status_effective_from"),
+        F.lit(None).cast("timestamp").alias("record_status_effective_to"),
+        F.date_format(s.ADC_UPDT, "yyyyMMddHHmmss").alias("load_batch_id"),
+        s.ADC_UPDT.alias("source_update_timestamp"), s.ADC_UPDT.alias("loaded_at"),
+        F.lit("iqemo").alias("_source_system"), F.lit(SRC_IQEMO_DIAGNOSIS).alias("_source_table"),
+        row_id.alias("_source_row_id"),
+    )
+
+
 def _condition_stage_canonical_pregate():
     # INSR_W2 W2.20: both condition stage arms. Columns one arm lacks are NULL on its rows (ARIA identifiers and
-    # flags on Millennium rows; the TNM columns on ARIA rows).
-    return _condition_stage_aria_pregate().unionByName(_condition_stage_mill_pregate(), allowMissingColumns=True)
+    # flags on Millennium rows; the TNM columns on ARIA rows). IQEMO_CLINICAL_V1: the iQemo arm is the third.
+    return (_condition_stage_aria_pregate().unionByName(_condition_stage_mill_pregate(), allowMissingColumns=True)
+            .unionByName(_condition_stage_iqemo_pregate(), allowMissingColumns=True))
 
 
 def _condition_stage_canonical():
@@ -7496,6 +7906,41 @@ def _maternity_identity_status(embedded, spine):
     )
 
 
+# ---- COREFIX_20261124 WS6: national code displays -----------------------------------------------------------------
+# NHS Data Dictionary value sets live in 3_lookup.omop.value_set_release under canonical_url
+# urn:nhs:data-dictionary:<data element>. They are read once at graph build into a literal map (no join, so the MV
+# stays incremental; a value-set change re-plans the readers once, as gold's admission policy does).
+NATIONAL_VALUE_SETS = "3_lookup.omop.value_set_release"
+NATIONAL_VALUE_SET_PREFIX = "urn:nhs:data-dictionary:"
+_NATIONAL_DISPLAYS = {}
+
+
+def _load_national_displays():
+    """Fill _NATIONAL_DISPLAYS as {element: {code: display}} from every active NHS Data Dictionary value set, in one
+    read (MSDS_DECODE_20261128: about 20 maternity columns call national_code_display, so one read per graph build,
+    not one per column). Where two active releases hold a code, the later release_id wins."""
+    rows = (read_source(NATIONAL_VALUE_SETS)
+            .where(F.col("canonical_url").startswith(NATIONAL_VALUE_SET_PREFIX)
+                   & (F.col("membership_status") == "active"))
+            .select("canonical_url", "member_code", "member_display", "release_id").collect())
+    for r in sorted(rows, key=lambda r: r["release_id"] or ""):
+        element = r["canonical_url"][len(NATIONAL_VALUE_SET_PREFIX):]
+        _NATIONAL_DISPLAYS.setdefault(element, {})[r["member_code"]] = r["member_display"]
+    _NATIONAL_DISPLAYS.setdefault("__loaded__", {})
+
+
+def national_code_display(element, code_col):
+    """The NHS Data Dictionary display of code_col's value for `element` (e.g. 'delivery-method-code'), or NULL
+    when the value set is not loaded or the code is not in it."""
+    if "__loaded__" not in _NATIONAL_DISPLAYS:
+        _load_national_displays()
+    displays = _NATIONAL_DISPLAYS.get(element, {})
+    if not displays:
+        return F.lit(None).cast("string")
+    pairs = [x for code, display in sorted(displays.items()) for x in (F.lit(code), F.lit(display))]
+    return F.element_at(F.create_map(*pairs), F.trim(code_col.cast("string")))
+
+
 def _baby_delivery_canonical():
     # Assemble normalized baby delivery rows for downstream dataset builders, preserving the
     # existing source and identity rules.
@@ -7532,19 +7977,31 @@ def _baby_delivery_canonical():
         F.when(F.col("s.BABY_PERSON_ID").cast("bigint") != 0, F.col("s.BABY_PERSON_ID").cast("bigint")).alias("baby_person_id"),  # INSR_W2 W2.11
         F.col("s.BIRTHORDERMATERNITYSUS").alias("birth_order"),
         F.col("s.PREGOUTCOME").alias("pregnancy_outcome"),
+        national_code_display("pregnancy-outcome", F.col("s.PREGOUTCOME")).alias("pregnancy_outcome_display"),  # MSDS_DECODE_20261128
         F.col("s.DELIVERYMETHODCODE").alias("delivery_method_code"),
+        national_code_display("delivery-method-code", F.col("s.DELIVERYMETHODCODE")).alias("delivery_method_display"),
         F.col("s.PERSONPHENSEX").alias("phenotypic_sex"),
+        national_code_display("person-phenotypic-sex", F.col("s.PERSONPHENSEX")).alias("phenotypic_sex_display"),  # MSDS_DECODE_20261128
         F.col("s.GESTATIONLENGTHBIRTH").alias("gestation_length_birth"),
+        # COREFIX_20261124 WS6: total gestation at birth, typed in bronze; completed weeks = days div 7.
+        F.col("s.GESTATION_LENGTH_DAYS").cast("int").alias("gestation_length_days"),
+        F.floor(F.col("s.GESTATION_LENGTH_DAYS") / F.lit(7)).cast("int").alias("gestation_length_weeks"),
         F.col("s.BIRTHWEIGHT").alias("birthweight"), F.col("s.APGARSCORE5").alias("apgar_5"),
         F.col("s.PERSONDEATHDATETIMEBABY_CLEAN").alias("baby_death_datetime"),
         F.col("s.BABYFIRSTFEEDDATETIME_CLEAN").alias("first_feed_datetime"),
         F.col("s.BABYFIRSTFEEDINDCODE").alias("first_feed_code"),
+        national_code_display("baby-first-feed-breast-milk-indication-code", F.col("s.BABYFIRSTFEEDINDCODE")).alias("first_feed_display"),  # MSDS_DECODE_20261128
         F.col("s.BABYFIRSTFEEDBREASTMILKSTATUS").alias("first_feed_breast_milk_status"),
         F.col("s.BABYBREASTMILKSTATUSDISCHARGE").alias("breast_milk_status_discharge"),
         F.col("s.SKINTOSKINCONTACT1HOURIND").alias("skin_to_skin_ind"),
         F.col("s.DISCHARGEDATETIMEBABYHSP_CLEAN").alias("baby_discharge_datetime"),
         F.col("s.ORGSITEIDACTUALDELIVERY").alias("delivery_org_site"),
         F.col("s.SETTINGPLACEBIRTH").alias("birth_setting"),
+        national_code_display("maternity-care-setting-actual-place-of-birth", F.col("s.SETTINGPLACEBIRTH")).alias("birth_setting_display"),  # MSDS_DECODE_20261128
+        F.col("s.FETUSPRESENTATION").alias("fetus_presentation"),  # MSDS_DECODE_20261128: published from bronze
+        national_code_display("presentation-of-fetus-at-onset-of-labour-or-delivery", F.col("s.FETUSPRESENTATION")).alias("fetus_presentation_display"),  # MSDS_DECODE_20261128
+        F.col("s.ETHNICCATEGORYBABY").alias("baby_ethnic_category"),  # MSDS_DECODE_20261128: published from bronze
+        national_code_display("ethnic-category-baby", F.col("s.ETHNICCATEGORYBABY")).alias("baby_ethnic_category_display"),  # MSDS_DECODE_20261128
         F.col("s.PLACETYPEACTUALDELIVERY").alias("birth_place_type"),
         F.col("s.PLACETYPEACTUALMIDWIFERY").alias("midwifery_place_type"),
         F.col("s.LABOURDELIVERYID").alias("labour_delivery_id"),
@@ -7651,6 +8108,7 @@ def _labour_delivery_canonical():
         F.col("s.LABOURONSETMETHOD").alias("source_display"),
         F.col("s.LABOURDELIVERYID").alias("labour_delivery_id"),
         F.col("s.LABOURONSETMETHOD").alias("labour_onset_method"),
+        national_code_display("labour-or-delivery-onset-method-code", F.col("s.LABOURONSETMETHOD")).alias("labour_onset_method_display"),  # MSDS_DECODE_20261128
         F.col("s.LABOURONSETPRESENTATION").alias("labour_onset_presentation"),
         F.col("s.CAESAREANDATETIME_CLEAN").alias("caesarean_datetime"),
         F.col("s.DECISIONTODELIVERDATETIME_CLEAN").alias("decision_to_deliver_datetime"),
@@ -7661,11 +8119,17 @@ def _labour_delivery_canonical():
         F.col("s.EPISIOTOMYREASON").alias("episiotomy_reason"),
         F.col("s.PLACENTADELIVERYMETHOD").alias("placenta_delivery_method"),
         F.col("s.ADMMETHCODEMOTHDELHSP").alias("mother_admission_method"),
+        national_code_display("admission-method-code-mother-labour-and-delivery-hospital-provider-spell", F.col("s.ADMMETHCODEMOTHDELHSP")).alias("mother_admission_method_display"),  # MSDS_DECODE_20261128
         F.col("s.DISCHARGEDATETIMEMOTHERHSP_CLEAN").alias("mother_discharge_datetime"),
         F.col("s.DISCHMETHCODEMOTHPOSTDELHSP").alias("mother_discharge_method"),
+        national_code_display("discharge-method-code-mother-post-delivery-hospital-provider-spell", F.col("s.DISCHMETHCODEMOTHPOSTDELHSP")).alias("mother_discharge_method_display"),  # MSDS_DECODE_20261128
         F.col("s.DISCHDESTCODEMOTHPOSTDELHSP").alias("mother_discharge_destination"),
+        national_code_display("discharge-destination-code-mother-post-delivery-hospital-provider-spell", F.col("s.DISCHDESTCODEMOTHPOSTDELHSP")).alias("mother_discharge_destination_display"),  # MSDS_DECODE_20261128
         F.col("s.ORGSITEIDINTRA").alias("intrapartum_org_site"),
         F.col("s.SETTINGINTRACARE").alias("intrapartum_setting"),
+        national_code_display("maternity-care-setting-at-start-of-intrapartum-care", F.col("s.SETTINGINTRACARE")).alias("intrapartum_setting_display"),  # MSDS_DECODE_20261128
+        F.col("s.REASONCHANGEDELSETTINGLAB").alias("delivery_setting_change_reason"),  # MSDS_DECODE_20261128: published from bronze
+        national_code_display("planned-delivery-setting-change-reason-labour", F.col("s.REASONCHANGEDELSETTINGLAB")).alias("delivery_setting_change_reason_display"),  # MSDS_DECODE_20261128
         F.col("s.ORGIDPOSTNATALPATHLEADPROVIDER").alias("postnatal_lead_provider"),
         F.col("s.PREGNANCY_ID_PARSED").cast("string").alias("pregnancy_id"),
         stable_id("journey:pregnancy", F.col("s.PREGNANCY_ID_PARSED"))
@@ -7724,17 +8188,25 @@ def _maternity_care_contact_canonical():
         F.lit(None).cast("string").alias("source_code"),
         F.lit(None).cast("string").alias("source_display"),
         F.col("s.CARECONID").alias("care_contact_id"), F.col("s.ATTENDCODE").alias("attend_code"),
+        national_code_display("attended-or-did-not-attend-code", F.col("s.ATTENDCODE")).alias("attend_display"),  # MSDS_DECODE_20261128
         F.col("s.CONSULTTYPE").alias("consult_type"),
+        national_code_display("consultation-type", F.col("s.CONSULTTYPE")).alias("consult_type_display"),  # MSDS_DECODE_20261128
         F.col("s.CCSUBJECT").alias("contact_subject"), F.col("s.MEDIUM").alias("medium"),
+        national_code_display("consultation-medium-used", F.col("s.MEDIUM")).alias("medium_display"),  # MSDS_DECODE_20261128
+        national_code_display("care-contact-subject", F.col("s.CCSUBJECT")).alias("contact_subject_display"),  # MSDS_DECODE_20261128
         F.col("s.CONTACTDURATION").alias("duration"),
         F.col("s.ADMINCATCODE").alias("admin_category"),
+        national_code_display("administrative-category-code", F.col("s.ADMINCATCODE")).alias("admin_category_display"),  # MSDS_DECODE_20261128
         F.col("s.GPTHERAPYIND").alias("gp_therapy_ind"),
+        national_code_display("group-therapy-indicator", F.col("s.GPTHERAPYIND")).alias("gp_therapy_ind_display"),  # MSDS_DECODE_20261128
         F.col("s.CANCELDATE_CLEAN").alias("cancel_datetime"),
         F.col("s.CANCELREASON").alias("cancel_reason"),
+        national_code_display("care-contact-cancellation-reason", F.col("s.CANCELREASON")).alias("cancel_reason_display"),  # MSDS_DECODE_20261128
         F.col("s.REPLAPPTOFFDATE_CLEAN").alias("replacement_offer_datetime"),
         F.col("s.REPLAPPTDATE_CLEAN").alias("replacement_appointment_datetime"),
         F.col("s.ORGIDCOMM").cast("bigint").alias("organization_id"),
         F.col("s.ORGSITEIDOFTREAT").alias("site_id"), F.col("s.LOCCODE").alias("location_code"),
+        national_code_display("activity-location-type-code", F.col("s.LOCCODE")).alias("location_display"),  # MSDS_DECODE_20261128
         F.col("s.PREGNANCY_ID_PARSED").cast("string").alias("pregnancy_id"),
         stable_id("journey:pregnancy", F.col("s.PREGNANCY_ID_PARSED")).alias("journey_pregnancy_key"),
         F.col("s.PERSON_LINK_STATUS").alias("source_link_status"),

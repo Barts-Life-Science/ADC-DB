@@ -351,6 +351,17 @@ def split_drugs(col):
 def explode_drugs(df: DataFrame, raw_col: str) -> DataFrame:
     return df.withColumn("drug", F.explode_outer(split_drugs(F.col(raw_col))))
 
+
+# IQEMO_SACT_V1 BEGIN: drug-record names feed the term map
+SRC_IQ_DRUG = f"{RAW}.iqemo_drug"
+
+
+def iqemo_drug_name_text(col):
+    """iQemo Drug.Name with bracketed brand text removed, e.g. 'Goserelin (Zoladex)' -> 'Goserelin ', before
+    normalise_drug_text/split_drugs turn it into term-map tokens."""
+    return F.regexp_replace(col.cast("string"), r"\([^)]*\)", " ")
+# IQEMO_SACT_V1 END: drug-record names feed the term map
+
 # COMMAND ----------
 
 def _active_aliases():
@@ -465,8 +476,8 @@ def iqemo_patient_link() -> DataFrame:
 
 # S4-C8 BEGIN: document protected reviewed non-drug decisions
 TERM_MAP_COMMENT = (
-    "Distinct normalised systemic-therapy drug tokens from ARIA agt_name and "
-    "iQemo SactName (lowercased, salts stripped, combinations split) with "
+    "Distinct normalised systemic-therapy drug tokens from ARIA agt_name, "
+    "iQemo SactName and iQemo Drug.Name with bracketed brand text removed (lowercased, salts stripped, combinations split) with "
     "deterministic OMOP mapping: exact name/synonym match against RxNorm/"
     "RxNorm Extension/dm+d, resolved to standard ingredient-level concepts via "
     "'Maps to'; ambiguous -> NULL. Rows with mapping_status in ('OVERRIDE', "
@@ -483,7 +494,7 @@ SCHEMA_TERM_MAP = StructType([
     # S4-C8 BEGIN: document NOT_DRUG status
     StructField("mapping_status", StringType(), True, metadata={"comment": "EXACT_NAME / EXACT_SYNONYM / OVERRIDE / NOT_DRUG / AMBIGUOUS / UNMAPPED."}),
     # S4-C8 END: document NOT_DRUG status
-    StructField("sources", StringType(), True, metadata={"comment": "Comma-joined source systems contributing this token (ARIA, IQEMO)."}),
+    StructField("sources", StringType(), True, metadata={"comment": "Comma-joined source systems contributing this token (ARIA, IQEMO regimen, IQEMO_DRUG drug record)."}),
     StructField("row_count", LongType(), True, metadata={"comment": "Source rows carrying this token (informational)."}),
     StructField("SOURCE_PRESENT_IND", IntegerType(), True, metadata={"comment": "1 = token present in latest recompute; 0 = soft-deleted. OVERRIDE rows always 1."}),
     StructField("ROW_HASH", StringType(), True, metadata={"comment": "sha2 over payload."}),
@@ -509,8 +520,18 @@ def build_term_map() -> DataFrame:
         .agg(F.count("*").alias("row_count"))
         .withColumn("src", F.lit("IQEMO"))
     )
+    # IQEMO_SACT_V1 BEGIN: tokens of iQemo drug records (map_cancer_drug_administration codes from them)
+    iq_drug_tokens = (
+        spark.table(SRC_IQ_DRUG)
+        .select(F.explode_outer(split_drugs(iqemo_drug_name_text(F.col("Name")))).alias("drug"))
+        .filter(F.col("drug").isNotNull())
+        .groupBy(F.col("drug").alias("drug_token"))
+        .agg(F.count("*").alias("row_count"))
+        .withColumn("src", F.lit("IQEMO_DRUG"))
+    )
+    # IQEMO_SACT_V1 END: tokens of iQemo drug records
     tokens = (
-        aria_tokens.unionByName(iq_tokens)
+        aria_tokens.unionByName(iq_tokens).unionByName(iq_drug_tokens)
         .groupBy("drug_token")
         .agg(
             F.sum("row_count").alias("row_count"),
@@ -1021,7 +1042,7 @@ results = []
 results.append(publish(
     build_term_map, T_TERM_MAP, SCHEMA_TERM_MAP, TERM_MAP_COMMENT,
     ["drug_token"],
-    sources=[SRC_ARIA_AGT, SRC_IQ_REGIMEN, OMOP_CONCEPT, OMOP_SYNONYM, OMOP_REL],
+    sources=[SRC_ARIA_AGT, SRC_IQ_REGIMEN, SRC_IQ_DRUG, OMOP_CONCEPT, OMOP_SYNONYM, OMOP_REL],  # IQEMO_SACT_V1: + SRC_IQ_DRUG
     # S4-C8 BEGIN: preserve reviewed overrides and non-drug decisions
     protect_condition="t.mapping_status IN ('OVERRIDE', 'NOT_DRUG')",
     # S4-C8 END: preserve reviewed overrides and non-drug decisions
@@ -1113,6 +1134,20 @@ results.append(publish(
     key_name="STAGE_KEY",
 ))
 
+# COMMAND ----------
+
+# MAGIC %run ./cancer_iqemo_sact
+
+# COMMAND ----------
+
+# MAGIC %run ./cancer_iqemo_clinical
+
+# COMMAND ----------
+
+# MAGIC %run ./cancer_iqemo_notes_forms
+
+# COMMAND ----------
+
 record_counts = {}
 if bronze_table_exists(T_TREATMENT):
     record_counts = {
@@ -1138,6 +1173,9 @@ summary = {
         "Pass target_schema=4_prod.bronze and allow_production_write=true in production.",
         "Update any workflow/job that invokes domain notebooks directly.",
         "Retire cancer_consolidation and its dev table only after consumers migrate.",
+        "IQEMO_SACT_V1: cancer_iqemo_sact must sit beside this notebook; it publishes map_cancer_drug_administration, map_cancer_drug_dose_change and map_cancer_treatment_cycle_detail.",
+        "IQEMO_CLINICAL_V1: cancer_iqemo_clinical (run after cancer_iqemo_sact) publishes map_iqemo_diagnosis_staging, map_iqemo_patient_measurement and map_iqemo_toxicity_grade; the R1 resolver/attach tasks code them.",
+        "IQEMO_NOTES_FORMS_V1: cancer_iqemo_notes_forms (run after cancer_iqemo_clinical) publishes map_iqemo_patient_note (anonymisation feed iqemo_patient_note), map_iqemo_form and map_iqemo_form_response.",
         "Maintain curated drug mappings with mapping_status=OVERRIDE rows in cancer_treatment_term_map.",
     ],
 }

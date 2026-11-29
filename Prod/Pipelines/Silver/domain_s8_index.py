@@ -71,6 +71,7 @@ DATASETS = [
     "_reference_person_activity_waiting_list_entry",
     "_reference_person_contact",
     "_spine_journey_link_metadata",
+    "_spine_journey_link_pregnancy",
     "reference_admission_metrics",
     "reference_person_death_evidence",
     "reference_person_scope",

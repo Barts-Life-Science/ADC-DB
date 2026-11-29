@@ -6748,6 +6748,7 @@ def _instrument_parent(cfg):
     return (
         spark.read.table(_n("journey_clinical.form"))
         .where(F.col("source_display").isin(*cfg["source_displays"]))
+        .where(F.col("source_feed") == "powerform")  # IQEMO_NOTES_FORMS_V1: instruments are PowerForm-only
         .select(*FORM_HOUSE_COLUMNS_V2)
     )
 

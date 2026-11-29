@@ -36,6 +36,12 @@ CLINICAL_CRITICAL_CARE_DAILY_SCORE_SELECT = [
     '`source_coding_system` AS `source_coding_system`',
     '`source_code` AS `source_code`',
     '`source_display` AS `source_display`',
+    '`score_display` AS `score_display`',  # SCORE_SNOMED_20261128
+    '`score_snomed_code` AS `score_snomed_code`',  # SCORE_SNOMED_20261128
+    '`score_snomed_display` AS `score_snomed_display`',  # SCORE_SNOMED_20261128
+    '`score_map_method` AS `score_map_method`',  # SCORE_SNOMED_20261128
+    '`score_map_rule_id` AS `score_map_rule_id`',  # SCORE_SNOMED_20261128
+    '`score_map_status` AS `score_map_status`',  # SCORE_SNOMED_20261128
     'CASE WHEN `score_value` < 0 THEN NULL ELSE `score_value` END AS `score_value`',
     '`score_value_raw` AS `score_value_raw`',
     '`score_date` AS `score_date`',
@@ -143,6 +149,12 @@ def gold_clinical_critical_care_daily_score():
         '`source_coding_system` AS `source_coding_system`',
         '`source_code` AS `source_code`',
         '`source_display` AS `source_display`',
+        '`score_display` AS `score_display`',  # SCORE_SNOMED_20261128
+        '`score_snomed_code` AS `score_snomed_code`',  # SCORE_SNOMED_20261128
+        '`score_snomed_display` AS `score_snomed_display`',  # SCORE_SNOMED_20261128
+        '`score_map_method` AS `score_map_method`',  # SCORE_SNOMED_20261128
+        '`score_map_rule_id` AS `score_map_rule_id`',  # SCORE_SNOMED_20261128
+        '`score_map_status` AS `score_map_status`',  # SCORE_SNOMED_20261128
         '`score_value` AS `score_value`',
         '`score_value_raw` AS `score_value_raw`',
         '`score_date` AS `score_date`',
@@ -770,3 +782,19 @@ COMMENTS = {'_qc_clinical_critical_care_daily_score': {'columns': {'admission_ke
                                                  'patient-days are unchanged; complete-through month per '
                                                  'release: 6_mgmt.data_quality.release_finding (finding_code '
                                                  'F2_complete_through).'}}
+
+
+# SCORE_SNOMED_20261128 item 4: comments of the score-concept columns (silver CC_SCORE_TYPES, passed through).
+CC_SCORE_COMMENTS = {
+    "score_display": "Readable name of the Medicus score type (SOFA, APACHE II ...); every score type has one.",
+    "score_snomed_code": "SNOMED CT concept for the score value (SOFA, APACHE II, APACHE III, SAPS II); NULL where "
+                         "SNOMED has no concept (LODS, CPIS, ICNARC, CCMDS organ support) or the row records no score.",
+    "score_snomed_display": "UK preferred term of score_snomed_code.",
+    "score_map_method": "rule where score_snomed_code was set from the governed score-type table; NULL otherwise.",
+    "score_map_rule_id": "SSN_CC_SCORE_TYPE_SNOMED_V1:<score_type> on mapped rows; NULL otherwise.",
+    "score_map_status": "mapped (a SNOMED concept exists), no_concept (SNOMED has none for this score), not_a_score "
+                        "(NONE_RECORDED) or unknown_score_type (a score type the table does not list yet).",
+}
+for _name in ("_qc_clinical_critical_care_daily_score", "clinical_critical_care_daily_score"):
+    if _name in COMMENTS:
+        COMMENTS[_name]["columns"].update(CC_SCORE_COMMENTS)

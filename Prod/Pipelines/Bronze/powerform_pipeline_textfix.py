@@ -3735,6 +3735,66 @@ def resolve_map_records_to_candidates(
     return candidate_frame(resolved, reason)
 
 
+# PF_CONCEPT_DATA_CHANGE_V1 (2026-11-23): Delta operations that never change table rows. A version bump made
+# only of these (e.g. predictive optimisation's VACUUM / OPTIMIZE) is not a vocabulary change.
+CONCEPT_NON_DATA_OPERATIONS = {
+    "VACUUM START",
+    "VACUUM END",
+    "OPTIMIZE",
+    "ANALYZE",
+    "COMPUTE STATS",
+    "SET TBLPROPERTIES",
+    "UNSET TBLPROPERTIES",
+    "CHANGE COLUMN",
+    "SET COLUMN TAGS",
+    "UNSET COLUMN TAGS",
+    "SET TAGS",
+    "UNSET TAGS",
+    "ADD CONSTRAINT",
+    "DROP CONSTRAINT",
+    "UPGRADE PROTOCOL",
+}
+
+
+def concept_data_changed(previous_version: int, current_version: int) -> bool:
+    """PF_CONCEPT_DATA_CHANGE_V1: True when any commit after the consumed concept version can have changed rows.
+
+    Reads DESCRIBE HISTORY for versions previous+1 .. current. Fails safe: an operation not on the
+    non-data list, or a version missing from the history (log already cleaned up), counts as a change,
+    so the existing diff (and its referenced-ID fallback) still runs whenever data may have moved.
+    """
+    if current_version <= previous_version:
+        return False
+    history = (
+        spark.sql(f"DESCRIBE HISTORY {qname(SRC_CONCEPT)}")
+        .where(
+            (F.col("version") > F.lit(int(previous_version)))
+            & (F.col("version") <= F.lit(int(current_version)))
+        )
+        .select("version", "operation")
+        .collect()
+    )
+    expected_versions = set(range(int(previous_version) + 1, int(current_version) + 1))
+    seen_versions = {int(row["version"]) for row in history}
+    if seen_versions != expected_versions:
+        print(
+            f"{SRC_CONCEPT}: history for versions {previous_version + 1}..{current_version} is incomplete; "
+            "treating the concept table as changed"
+        )
+        return True
+    data_operations = sorted(
+        {row["operation"] for row in history if row["operation"] not in CONCEPT_NON_DATA_OPERATIONS}
+    )
+    if data_operations:
+        print(f"{SRC_CONCEPT}: data-changing operations since v{previous_version}: {data_operations}")
+        return True
+    print(
+        f"{SRC_CONCEPT}: v{previous_version} -> v{current_version} holds only non-data operations; "
+        "skipping the concept diff"
+    )
+    return False
+
+
 def concept_changed_ids(
     previous_version: int, current_version: int
 ) -> Tuple[DataFrame, bool]:
@@ -3998,7 +4058,9 @@ def incremental_candidates(
         )
 
     concept_fallback = False
-    if versions[SRC_CONCEPT] != previous[SRC_CONCEPT]:
+    if versions[SRC_CONCEPT] != previous[SRC_CONCEPT] and concept_data_changed(  # PF_CONCEPT_DATA_CHANGE_V1
+        previous[SRC_CONCEPT], versions[SRC_CONCEPT]
+    ):
         changed_ids, concept_fallback = concept_changed_ids(
             previous[SRC_CONCEPT], versions[SRC_CONCEPT]
         )
@@ -5060,7 +5122,6 @@ except Exception as exc:
 
 print(bronze_json(FINAL_RESULT))
 dbutils.notebook.exit(bronze_json(FINAL_RESULT))
-
 
 
 
