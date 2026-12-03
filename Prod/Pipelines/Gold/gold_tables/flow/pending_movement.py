@@ -169,7 +169,8 @@ RULES = {
                                                                                              '`transaction_reason_display` '
                                                                                              'IS NULL',
                                                                                     'table': 'clinical_pending_movement'}},
-        tdx_substitutions=[('transaction_reason', 'anon_transaction_reason')]),
+        # ANON_TEXT_PUBLISH_V1: silver publishes only the anonymised column (anon_*), so there is nothing to substitute
+        tdx_substitutions=[]),
 }
 _rules = QcBinding(RULES)
 _tdx_product = _rules._tdx_product

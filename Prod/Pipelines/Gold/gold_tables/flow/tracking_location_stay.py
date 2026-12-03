@@ -97,7 +97,8 @@ RULES = {
                                                                                             'match': '`unavail_tracking_event_id` '
                                                                                                      '= 0',
                                                                                             'table': 'clinical_tracking_location_stay'}},
-        tdx_substitutions=[('tracking_reason_comment', 'anon_tracking_reason_comment')]),
+        # ANON_TEXT_PUBLISH_V1: silver publishes only the anonymised column (anon_*), so there is nothing to substitute
+        tdx_substitutions=[]),
 }
 _rules = QcBinding(RULES)
 _tdx_product = _rules._tdx_product

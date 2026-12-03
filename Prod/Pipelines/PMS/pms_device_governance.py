@@ -14,13 +14,19 @@ from pyspark.sql import functions as F
 dbutils.widgets.text("schema", "4_prod.pms_device")
 S = dbutils.widgets.get("schema")
 TABLES = ["pms_device_exposure", "pms_procedure_context", "pms_patient", "pms_baseline", "pms_outcome_event",
-          "pms_patient_evidence", "pms_followup", "pms_registry_device_procedure", "pms_dataset"]
+          "pms_patient_evidence", "pms_followup", "pms_registry_device_procedure", "pms_dataset",
+          "pms_procedural_device_exposure"]  # DEVICE_PRODUCT_V1
 # Gold tables whose column comments pass through (first match wins).
-SOURCES = {"pms_device_exposure": ["clinical_procedure", "reference_device_mapping"],
+SOURCES = {"pms_device_exposure": ["clinical_procedure", "reference_device_mapping", "reference_device_product",
+                                   "reference_device_exposure_product"],  # DEVICE_PRODUCT_V1
+           "pms_procedural_device_exposure": ["clinical_theatre_device", "reference_device_product"],
            "pms_procedure_context": ["reference_theatre_case"], "pms_patient": ["spine_person", "reference_person_address"],
            "pms_baseline": ["clinical_form_smoking_status"], "pms_outcome_event": [], "pms_patient_evidence": [],
            "pms_followup": [], "pms_registry_device_procedure": [], "pms_dataset": []}
 DERIVED = {
+    # DEVICE_PRODUCT_V1: pms_procedural_device_exposure's renamed columns.
+    "procedural_device_id": "One theatre-documented device: gold clinical_theatre_device.patient_event_key.",
+    "device_event_datetime": "When the device was documented in the theatre record (UTC instant).",
     "exposure_id": "One implanted device: gold clinical_procedure.patient_event_key of the implant row.",
     # INSR_W6 W6.02 (L1129): implant_sequence is not a key in this dataset; exposure_id is.
     "implant_sequence": "Millennium IMPLANT_SEQUENCE of the implant row (its ordinal within implant_event_id). Not a key "
@@ -222,10 +228,12 @@ PHASE1_COMMENTS = {
 }
 
 TAG_4_2 = {"nhs_number", "person_id", "encounter_id", "exposure_id", "implant_event_id", "serial_number",
+           "procedural_device_id",  # DEVICE_PRODUCT_V1
            "batch_number", "theatre_case_key", "surgical_case_number", "source_key", "valve_serial_number",
            "registry_key", "registry_keys", "linked_exposure_ids"}
 TAG_3_2 = {"birth_date", "lsoa", "death_date", "deceased_datetime", "index_datetime", "index_date", "first_index_date",
            "event_datetime", "last_contact_date", "followup_end_date", "surgery_start", "surgery_stop",
+           "device_event_datetime",  # DEVICE_PRODUCT_V1
            "bmi_date", "weight_kg_date", "height_date", "detail", "procedure_datetime", "device_text",
            "smoking_status_date"} | {f"preop_{n}_date" for n in ("haemoglobin", "albumin", "creatinine", "egfr",
                                                                     "hba1c", "crp", "wbc")}
@@ -314,4 +322,3 @@ print(f"tag changes ({len(changed)}):")
 for row in changed:
     print("  ", row)
 print("governed", len(TABLES), "tables")
-

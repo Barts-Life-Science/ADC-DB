@@ -103,8 +103,9 @@ def _document_versions():
         F.col("pacs_report_id").alias("_doc_pacs_report_id"),
         F.col("version_id").alias("_doc_version_id"),
         F.col("text_sha256").alias("_doc_text_sha256"),
-        (F.col("document_text").isNotNull() & (F.trim(F.col("document_text")) != ""))
-        .alias("_doc_has_text"),
+        # ANON_TEXT_PUBLISH_V1: text_document no longer publishes raw text; content_class is 'empty' exactly when the
+        # document text is NULL or blank.
+        F.coalesce(F.col("content_class") != F.lit("empty"), F.lit(False)).alias("_doc_has_text"),
         F.col("record_status").alias("_doc_record_status"),
         F.col("event_datetime").alias("_doc_event_datetime"),
         F.col("status_code").alias("_doc_status_code"),

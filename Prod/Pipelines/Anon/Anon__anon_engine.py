@@ -3,6 +3,10 @@
 
 # COMMAND ----------
 
+# MAGIC %run ./Anon__markup_text
+
+# COMMAND ----------
+
 """Config-driven bronze anonymous-text engine.
 
 The default registry targets dev twins only. Production table names belong in the
@@ -101,7 +105,8 @@ def _deadline_reached():
     )
 
 
-REDACTOR_VERSION = "v3.3"
+# RELATIVE_STOPWORDS_V1 (2026-11-30): v3.4 = v3.3 with relative/informant stopwords (matcher RELATIVE_STOPWORDS).
+REDACTOR_VERSION = "v3.5"  # MARKUP_NORMALISE_V1 (2026-12-01): source markup -> plain text before redaction
 FINGERPRINT_OVERLAP_DAYS = 7
 # person_identifier_current.refreshed_at is assigned when the 7-day-overlapped
 # source refresh actually changes a bundle, so a second overlap here would replay
@@ -238,7 +243,7 @@ FEED_REGISTRY = {
         eligibility="STATUS = 'Decoded' AND BLOB_TEXT IS NOT NULL AND BLOB_TEXT != ''",
         person_routes=[("mill_event", "EVENT_ID"), ("encounter", "ENCNTR_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3", "v2-prod-legacy"},
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5", "v2-prod-legacy"},
         unresolved_retry_days=28,
         batch_persons=10000,
         batch_resolved_rows=100000,
@@ -268,7 +273,7 @@ FEED_REGISTRY = {
         ]),
         person_routes=[("direct_person", "BABY_PERSON_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="A1 registry grain EntityID; A3 twin validates non-null uniqueness",
@@ -280,7 +285,7 @@ FEED_REGISTRY = {
         eligibility="coalesce(trim(COMMENTS), '') != ''",
         person_routes=[("direct_person", "PERSON_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="A1 composite grain; A3 twin validates non-null uniqueness",
@@ -294,7 +299,7 @@ FEED_REGISTRY = {
         eligibility="coalesce(trim(NOTE_TEXT), '') != ''",
         person_routes=[("direct_person", "PERSON_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="Bronze grain PATIENT_NOTE_ID (cancer_iqemo_notes_forms preflight asserts source uniqueness; publish asserts key uniqueness)",
@@ -315,7 +320,7 @@ FEED_REGISTRY = {
             }),
         ],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence=(
@@ -339,7 +344,7 @@ FEED_REGISTRY = {
             }),
         ],
         priority_col="PIPELINE_UPDT_DT_TM",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence=(
@@ -354,7 +359,7 @@ FEED_REGISTRY = {
         eligibility="coalesce(trim(REPORT_TEXT), '') != ''",
         person_routes=[("direct_person", "PERSON_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True, grain_evidence="Bronze PACS report grain PACS_REPORT_ID",
     ),
@@ -365,7 +370,7 @@ FEED_REGISTRY = {
         eligibility="coalesce(trim(BRIDGED_TEXT), '') != ''",
         person_routes=[("mill_event", "EVENT_ID")],
         priority_col="PIPELINE_UPDT_DT_TM",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="Bronze PACS bridge grain REPORT_ID; identity routes through EVENT_ID",
@@ -387,7 +392,7 @@ FEED_REGISTRY = {
         ),
         person_routes=[("direct_person", "PERSON_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence=(
@@ -402,7 +407,7 @@ FEED_REGISTRY = {
         eligibility="length(nullif(trim(TEXT_RESULT), '')) > 100",
         person_routes=[("direct_person", "PERSON_ID"), ("encounter", "ENCNTR_ID")],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence=(
@@ -426,7 +431,7 @@ FEED_REGISTRY = {
             }),
         ],
         priority_col="ADC_UPDT",
-        accepted_versions={"v3.2", "v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.2", "v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=250000, batch_resolved_rows=250000,
         batch_unresolved_rows=250000, batch_text_chars=40000000,
         grain_validated=True,
@@ -459,7 +464,7 @@ FEED_REGISTRY = {
             "context_fingerprint_col": "CONTEXT_FINGERPRINT_CURRENT",
         })],
         priority_col="PRIORITY_DT_TM",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="TDX Task 4 fragment identity acceptance 2026-09-13",
@@ -480,7 +485,7 @@ FEED_REGISTRY = {
             "pattern_recognisers": ["nhs_number", "uk_postcode", "phone", "dob_in_context"],
         })],
         priority_col="SOURCE_ADC_UPDT",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="TDX Task 1 TRACKING_PREARRIVAL_ID acceptance 2026-09-13",
@@ -498,7 +503,7 @@ FEED_REGISTRY = {
             }),
         ],
         priority_col="SOURCE_ADC_UPDT",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="TDX Task 1 TRACKING_LOCATOR_ID acceptance 2026-09-13",
@@ -517,7 +522,7 @@ FEED_REGISTRY = {
             }),
         ],
         priority_col="SOURCE_ADC_UPDT",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="TDX Task 1 ENCNTR_PENDING_ID acceptance 2026-09-13",
@@ -532,7 +537,7 @@ FEED_REGISTRY = {
             "pattern_recognisers": ["nhs_number", "uk_postcode", "phone", "any_dob_shaped_date"],
         })],
         priority_col="SOURCE_ADC_UPDT",
-        accepted_versions={"v3.3"}, unresolved_retry_days=28,
+        accepted_versions={"v3.3", "v3.4", "v3.5"}, unresolved_retry_days=28,
         batch_persons=100000, batch_unresolved_rows=100000,
         grain_validated=True,
         grain_evidence="TDX Task 1 ATTRIBUTE_ROW_ID acceptance 2026-09-13",
@@ -990,6 +995,8 @@ def eligible_rows(feed):
         | ~F.col("anon_source_text_sha").eqNullSafe(F.col("_current_source_text_sha"))
         | F.col("anon_redactor_version").isNull()
         | ~F.col("anon_redactor_version").isin(*accepted)
+        | _relative_stopword_requeue(cfg)  # RELATIVE_STOPWORDS_V1 (2026-11-30)
+        | _markup_requeue(cfg)  # MARKUP_NORMALISE_V1 (2026-12-01)
         | (
             (F.col("anon_status") == "anonymized")
             & ~F.col("anon_identity_fingerprint").eqNullSafe(F.col("_current_identity_fingerprint"))
@@ -1149,11 +1156,22 @@ REDACTION_RESULT_SCHEMA = StructType(
 )
 
 
+def _plain_for_redaction(value):
+    """MARKUP_NORMALISE_V1: the source text as plain text for the matcher. A value that is only control characters becomes ""
+    (not NULL): a NULL output for a present source would be re-queued as missing on every run."""
+    if value is None:
+        return None
+    plain = to_plain_text(value)
+    return "" if plain is None else plain
+
+
 def _redact_row(texts, text_modes, first_names, middle_names, last_names, nickname_tokens,
                 aliases, relatives, informants, addresses, dob):
     try:
         output, total = [], 0
         for value, text_mode in zip(texts or [], text_modes or []):
+            if text_mode != "json_string_leaves":
+                value = _plain_for_redaction(value)  # MARKUP_NORMALISE_V1: RTF/HL7/HTML -> plain text before redaction
             redact_fn = (
                 redact_variant_json
                 if text_mode == "json_string_leaves"
@@ -1472,6 +1490,48 @@ def _anon_output_missing_for_present_source(cfg):
     return anon_output_null
 
 
+def _relative_stopword_requeue(cfg):
+    """RELATIVE_STOPWORDS_V1 (2026-11-30): rows anonymised before v3.4 whose output carries a relative or informant redaction.
+
+    v3.4 only stops placeholder and relationship words being redacted as relatives' or informants' names, so a row
+    can come out different only where an earlier version wrote [[RELATIVE NAME]] or [[INFORMANT NAME]]; only those
+    rows are redone. A redone row is rewritten with v3.4 (the version is part of the compared output), so it is
+    never re-queued. Rows with a redaction count of 0 are skipped before any text is read.
+    """
+    carries = F.lit(False)
+    for anon_column in cfg["text_cols"].values():
+        text = F.col(anon_column).cast("string")
+        carries = carries | F.coalesce(
+            text.contains("[[RELATIVE NAME]]") | text.contains("[[INFORMANT NAME]]"), F.lit(False)
+        )
+    return (
+        (F.col("anon_status") == "anonymized")
+        & ~F.col("anon_redaction_count").eqNullSafe(F.lit(0))  # 0 = nothing redacted; NULL (legacy) is read
+        & ~F.coalesce(F.col("anon_redactor_version").isin("v3.4", "v3.5"), F.lit(False))  # MARKUP_NORMALISE_V1: v3.5 keeps the fix
+        & carries
+    )
+
+
+def _markup_requeue(cfg):
+    """MARKUP_NORMALISE_V1 (2026-12-01): rows anonymised before v3.5 whose source text carries document markup.
+
+    v3.5 converts RTF, HL7 escapes, HTML/XML and entities to plain text before redaction, so only rows whose source
+    matches MARKUP_SNIFF_REGEX can come out different; only those are redone, once (the version is part of the
+    compared output). JSON-leaf texts are not converted and never queued. Plain-text rows keep their version.
+    """
+    has_markup = F.lit(False)
+    for source_column in cfg["text_cols"]:
+        if cfg.get("text_modes", {}).get(source_column, "scalar") == "json_string_leaves":
+            continue
+        has_markup = has_markup | F.coalesce(
+            F.col(source_column).cast("string").rlike(MARKUP_SNIFF_REGEX), F.lit(False))
+    return (
+        (F.col("anon_status") == "anonymized")
+        & ~F.col("anon_redactor_version").eqNullSafe(F.lit(REDACTOR_VERSION))
+        & has_markup
+    )
+
+
 def _cheap_candidate_predicate(cfg):
     """Source-column-only test for rows that may need work."""
     accepted = list(cfg["accepted_versions"])
@@ -1484,6 +1544,8 @@ def _cheap_candidate_predicate(cfg):
         | F.col("anon_processed_at").isNull()
         | F.col("anon_redactor_version").isNull()
         | ~F.col("anon_redactor_version").isin(*accepted)
+        | _relative_stopword_requeue(cfg)  # RELATIVE_STOPWORDS_V1 (2026-11-30)
+        | _markup_requeue(cfg)  # MARKUP_NORMALISE_V1 (2026-12-01)
         | ((F.col("anon_status") == "anonymized") & anon_output_null)
         | (
             (F.col("anon_status") == "unresolved_person")
@@ -2058,7 +2120,8 @@ def _redact_document_row(
             dates.insert(0, dob)
         dates = dates or [None]
         for value, text_mode in zip(texts or [], text_modes or []):
-            current = value
+            # MARKUP_NORMALISE_V1: RTF/HL7/HTML -> plain text before redaction (scalar texts only)
+            current = value if text_mode == "json_string_leaves" else _plain_for_redaction(value)
             for current_dob in dates:
                 redact_fn = (
                     redact_variant_json
@@ -2148,6 +2211,8 @@ def _document_candidate_predicate(cfg):
         | ~F.col("anon_source_text_sha").eqNullSafe(_text_hash(cfg))
         | F.col("anon_redactor_version").isNull()
         | ~F.col("anon_redactor_version").isin(*accepted)
+        | _relative_stopword_requeue(cfg)  # RELATIVE_STOPWORDS_V1 (2026-11-30)
+        | _markup_requeue(cfg)  # MARKUP_NORMALISE_V1 (2026-12-01)
         | ((F.col("anon_status") == "anonymized") & _anon_output_missing_for_present_source(cfg))
         | (
             F.col("anon_status").isin("unresolved_person", "no_context", "failed")
@@ -2345,6 +2410,8 @@ def run_feed(feed):
             )
             | F.col("anon_redactor_version").isNull()
             | ~F.col("anon_redactor_version").isin(*accepted)
+            | _relative_stopword_requeue(cfg)  # RELATIVE_STOPWORDS_V1 (2026-11-30)
+            | _markup_requeue(cfg)  # MARKUP_NORMALISE_V1 (2026-12-01)
             | (
                 (F.col("anon_status") == "anonymized")
                 & ~F.col("anon_identity_fingerprint").eqNullSafe(

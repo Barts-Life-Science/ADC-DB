@@ -62,9 +62,10 @@ class DeviceMappingConfig:
     legacy_embedding_cache_table: str = "3_lookup.device_mapping.embedding_cache"
     legacy_embedding_match_cache_table: str = "3_lookup.device_mapping.layer5_match_cache"
     checkpoint_table: str = "3_lookup.device_mapping.map_device_mapping_checkpoints"
+    gudid_verdict_table: str = "3_lookup.device_product.gudid_match_verdict"  # DEVICE_PRODUCT_V1
 
     pipeline_name: str = "map_device_mapping_v2"
-    mapping_schema_version: str = "3.1.5"
+    mapping_schema_version: str = "3.2.0"  # DEVICE_PRODUCT_V1 gate: forces one full remap
     normalization_version: str = "3.0.0"
     brand_rules_version: str = "3.0.1"
 
@@ -3048,6 +3049,33 @@ def release_mapping_references(references: Optional[Dict[str, DataFrame]]) -> No
         None
 
 
+
+# ==== DEVICE_PRODUCT_V1: GUDID match verification gate ====
+# Opus 5.5 verdicts on GUDID DIs (3_lookup.device_product.gudid_match_verdict, written by
+# Bronze/device_product_pipeline). A DI judged 'different_product' never maps; a catalogue-only match
+# (CATALOGUE_UNIQUE_EXACT: catalogue unique in GUDID but manufacturer not matching) is used only once
+# verified 'same_product'. UDI and catalogue+manufacturer matches without a verdict are used as before.
+def _dpv1_gate_gudid_candidates(candidates: DataFrame, config: "DeviceMappingConfig") -> DataFrame:
+    """Drop rejected GUDID candidates and hold unverified catalogue-only ones."""
+    if not _table_exists(config.gudid_verdict_table):
+        raise RuntimeError(
+            f"DEVICE_PRODUCT_V1: verdict table {config.gudid_verdict_table} is missing; "
+            "the release creates it before device_pipeline runs."
+        )
+    verdicts = (
+        spark.read.table(config.gudid_verdict_table)
+        .select(F.col("primary_di").cast("string").alias("GUDID_PRIMARY_DI"),
+                F.col("verdict").alias("_DPV1_VERDICT"))
+        .dropDuplicates(["GUDID_PRIMARY_DI"])
+    )
+    gated = candidates.join(verdicts, "GUDID_PRIMARY_DI", "left")
+    keep = (
+        (F.col("_DPV1_VERDICT") == "same_product")
+        | (F.col("_DPV1_VERDICT").isNull() & (F.col("MAPPING_RULE_ID") != "CATALOGUE_UNIQUE_EXACT"))
+    )
+    return gated.where(keep).drop("_DPV1_VERDICT")
+
+
 def build_device_mapping_outputs(
     source: DataFrame,
     anchor_lookup: DataFrame,
@@ -3070,6 +3098,8 @@ def build_device_mapping_outputs(
     try:
         udi = build_udi_candidates(source_with_context, gudid_reference)
         catalogue = build_catalogue_candidates(source_with_context, gudid_reference)
+        udi = _dpv1_gate_gudid_candidates(udi, config)  # DEVICE_PRODUCT_V1
+        catalogue = _dpv1_gate_gudid_candidates(catalogue, config)  # DEVICE_PRODUCT_V1
         anchors = build_anchor_candidates(source_with_context, anchor_lookup)
         brands = build_brand_candidates(source_with_context)
         opcs = build_opcs_candidates(
@@ -3215,8 +3245,13 @@ def build_direct_candidates_for_anchors(
     source: DataFrame,
     references: Dict[str, DataFrame],
 ) -> DataFrame:
-    return build_udi_candidates(source, references["gudid"]).unionByName(
-        build_catalogue_candidates(source, references["gudid"])
+    # DEVICE_PRODUCT_V1: rejected / unverified GUDID matches must not seed description anchors either.
+    return _dpv1_gate_gudid_candidates(
+        build_udi_candidates(source, references["gudid"]), DEFAULT_DEVICE_MAPPING_CONFIG
+    ).unionByName(
+        _dpv1_gate_gudid_candidates(
+            build_catalogue_candidates(source, references["gudid"]), DEFAULT_DEVICE_MAPPING_CONFIG
+        )
     )
 
 

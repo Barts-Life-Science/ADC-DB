@@ -116,17 +116,22 @@ def canonical(source_name, target_name, keys, key_name, namespace):
         df = df.withColumn("source_object", F.regexp_replace(F.lower("source_object_table"), "^datix_", ""))
         df = df.withColumn("document_type_code", F.col("fragment_role"))
         df = df.withColumn("document_type_display", F.initcap(F.regexp_replace("fragment_role", "_", " ")))
-        df = df.withColumn("document_text", F.col("text"))
-        df = df.withColumn("document_text_anonymised", F.col("anon_text"))
-        df = df.withColumn(
-            "text_is_anonymised",
+        # ANON_TEXT_PUBLISH_V1: the anonymised fragment is current when the lane says anonymized with an accepted redactor
+        # version (v3.4 = RELATIVE_STOPWORDS_V1) for the fragment's current text and incident context. Only then
+        # is it published (anon_text and document_text_anonymised); the source text is hashed and measured, then
+        # dropped (Ben 2026-11-30: no raw text where an anonymised version exists).
+        current = (
             (F.col("anon_status") == "anonymized")
-            & F.col("anon_redactor_version").isin("v3.3")
+            & F.col("anon_redactor_version").isin("v3.3", "v3.4", "v3.5")  # MARKUP_NORMALISE_V1: v3.5 = plain-text redaction
             & F.col("anon_source_text_sha").eqNullSafe(F.col("anon_input_digest"))
-            & F.col("anon_context_fingerprint").eqNullSafe(F.col("context_fingerprint_current")),
+            & F.col("anon_context_fingerprint").eqNullSafe(F.col("context_fingerprint_current"))
         )
-        df = df.withColumn("text_sha256", F.sha2("document_text", 256))
-        df = df.withColumn("text_length", F.length("document_text"))
+        df = df.withColumn("text_is_anonymised", F.coalesce(current, F.lit(False)))
+        df = df.withColumn("anon_text", F.when(F.col("text_is_anonymised"), F.col("anon_text")))
+        df = df.withColumn("document_text_anonymised", F.col("anon_text"))
+        df = df.withColumn("text_sha256", F.sha2("text", 256))
+        df = df.withColumn("text_length", F.length("text"))
+        df = df.drop("text")
     # SILVER_RELEASE_20261025 item 6: person_id is Millennium PERSON_ID, published as BIGINT like every other silver
     # table. Keys and subject_key above hash its canonical text form, which a full census showed equal to the
     # BIGINT's text for every non-null value, so no key changes.

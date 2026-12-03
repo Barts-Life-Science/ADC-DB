@@ -15312,31 +15312,7 @@
    {
     "date_class": null,
     "kind": "string",
-    "name": "request_clinical_question",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "request_clinical_history",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "request_clinical_question_exam_segment",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
     "name": "request_clinical_question_segment_status",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "request_clinical_history_exam_segment",
     "type": "STRING"
    },
    {
@@ -23037,12 +23013,6 @@
    },
    {
     "date_class": null,
-    "kind": "string",
-    "name": "transaction_reason",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
     "kind": "bool",
     "name": "active_ind",
     "type": "BOOLEAN"
@@ -23479,12 +23449,6 @@
     "kind": "numeric",
     "name": "sex_cd",
     "type": "DOUBLE"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "chief_complaint",
-    "type": "STRING"
    },
    {
     "date_class": null,
@@ -39902,12 +39866,6 @@
    },
    {
     "date_class": null,
-    "kind": "string",
-    "name": "tracking_reason_comment",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
     "kind": "bool",
     "name": "active_events_ind",
     "type": "BOOLEAN"
@@ -47930,12 +47888,6 @@
    },
    {
     "date_class": null,
-    "kind": "string",
-    "name": "value_string",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
     "kind": "numeric",
     "name": "value_num",
     "type": "DOUBLE"
@@ -47945,12 +47897,6 @@
     "kind": "date",
     "name": "value_dt_tm",
     "type": "TIMESTAMP"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "description",
-    "type": "STRING"
    },
    {
     "date_class": null,
@@ -54126,12 +54072,6 @@
    {
     "date_class": null,
     "kind": "string",
-    "name": "document_text",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
     "name": "parser_version",
     "type": "STRING"
    },
@@ -54568,12 +54508,6 @@
     "date_class": null,
     "kind": "string",
     "name": "field_name",
-    "type": "STRING"
-   },
-   {
-    "date_class": null,
-    "kind": "string",
-    "name": "text",
     "type": "STRING"
    },
    {

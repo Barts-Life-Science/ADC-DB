@@ -1655,7 +1655,9 @@ def refresh_encounters_from_cdf():
         return
     window = Window.partitionBy("ENCNTR_ID").orderBy(
         F.col("_commit_version").desc(),
-        F.when(F.col("_change_type") == "delete", 2).otherwise(1).desc(),
+        # TRUST_CDF_TIE_20261130: in one commit the surviving row beats a delete (CREATE OR REPLACE logs
+        # every row as delete + insert in the same version).
+        F.when(F.col("_change_type") == "delete", 2).otherwise(1).asc(),
     )
     latest = changes.withColumn("_rn", F.row_number().over(window)).filter(F.col("_rn") == 1)
 
@@ -1715,7 +1717,9 @@ def refresh_hub_from_cdf():
             continue
         window = Window.partitionBy(source_key).orderBy(
             F.col("_commit_version").desc(),
-            F.when(F.col("_change_type") == "delete", 2).otherwise(1).desc(),
+            # TRUST_CDF_TIE_20261130: in one commit the surviving row beats a delete (CREATE OR REPLACE logs
+            # every row as delete + insert in the same version).
+            F.when(F.col("_change_type") == "delete", 2).otherwise(1).asc(),
         )
         latest = changes.withColumn("_rn", F.row_number().over(window)).filter(F.col("_rn") == 1)
 

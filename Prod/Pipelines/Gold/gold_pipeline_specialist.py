@@ -20,6 +20,7 @@ GOLD_MODULES = [
  "gold_tables.specialist.critical_care_admission",
  "gold_tables.specialist.critical_care_daily_score",
  "gold_tables.specialist.critical_care_period",
+ "gold_tables.specialist.device_product",  # DEVICE_PRODUCT_V1
  "gold_tables.specialist.labour_delivery",
  "gold_tables.specialist.maternity_care_contact",
  "gold_tables.specialist.neonatal_care_day",

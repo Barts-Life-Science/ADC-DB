@@ -21,6 +21,8 @@ activate(dp)
 TEXT_SAFETY_DOCUMENT_MANDATORY_RULES = {
     # Exclude inactive history, exactly as the previous source filter did.
     "gold.text_safety_document.active_record": "COALESCE(record_status = 'active', FALSE)",
+    # ANON_TEXT_PUBLISH_V1: only fragments whose anonymised text is released (Ben 2026-11-30)
+    "gold.text_safety_document.anonymised_text_released": "COALESCE(text_is_anonymised, FALSE)",
 }
 
 

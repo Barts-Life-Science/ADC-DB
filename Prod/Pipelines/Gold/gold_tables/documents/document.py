@@ -54,7 +54,6 @@ TEXT_DOCUMENT_SELECT = [
     '`supersedes_document_key` AS `supersedes_document_key`',
     '`version_ordinal` AS `version_ordinal`',
     '`is_latest_version` AS `is_latest_version`',  # GOLD_COLUMN_PARITY_V1
-    "CASE WHEN TRIM(CAST(`document_text` AS STRING)) = '' THEN NULL ELSE `document_text` END AS `document_text`",
     '`parser_version` AS `parser_version`',
     '`decompressor_version` AS `decompressor_version`',
     '`post_processor_version` AS `post_processor_version`',
@@ -129,6 +128,14 @@ TEXT_DOCUMENT_MANDATORY_RULES = {
     # superseded versions and rows whose identity was never resolved stay in silver.
     "research_surface":
         "(identity_status = 'resolved') AND (is_latest_version = TRUE)",
+    # ANON_TEXT_PUBLISH_V1: gold holds only the final anonymised version of each document (Ben 2026-11-30): not withdrawn
+    # or superseded (record_status active), signed off where the source records a result status (Auth
+    # (Verified) or Modified; drafts arrive once signed), not a preliminary PACS report, and with current
+    # anonymised text. Silver keeps every version.
+    "final_anonymised_version":
+        "(record_status = 'active') AND (document_text_anonymised IS NOT NULL)"
+        " AND (result_status_display IS NULL OR result_status_display IN ('Auth (Verified)', 'Modified', 'Modified/Amended/Corrected', 'Modified/Amended/Cor'))"
+        " AND NOT (source_feed = 'pacs_report' AND COALESCE(succession_status, '') = 'preliminary')",
 }
 
 
@@ -247,7 +254,6 @@ def gold_text_document():
         '`supersedes_document_key` AS `supersedes_document_key`',
         '`version_ordinal` AS `version_ordinal`',
         '`is_latest_version` AS `is_latest_version`',  # GOLD_COLUMN_PARITY_V1
-        '`document_text` AS `document_text`',
         '`parser_version` AS `parser_version`',
         '`decompressor_version` AS `decompressor_version`',
         '`post_processor_version` AS `post_processor_version`',
@@ -378,7 +384,6 @@ RULES = {
             '`supersedes_document_key` AS `supersedes_document_key`',
             '`version_ordinal` AS `version_ordinal`',
             '`is_latest_version` AS `is_latest_version`',
-            '`document_text` AS `document_text`',
             '`parser_version` AS `parser_version`',
             '`decompressor_version` AS `decompressor_version`',
             '`post_processor_version` AS `post_processor_version`',

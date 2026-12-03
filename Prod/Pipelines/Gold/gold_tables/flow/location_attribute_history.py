@@ -72,7 +72,8 @@ RULES = {
                                                                                 'companions': [],
                                                                                 'match': '`value_id` = 0',
                                                                                 'table': 'reference_location_attribute_history'}},
-        tdx_substitutions=[('value_string', 'anon_value_string'), ('description', 'anon_description')]),
+        # ANON_TEXT_PUBLISH_V1: silver publishes only the anonymised column (anon_*), so there is nothing to substitute
+        tdx_substitutions=[]),
 }
 _rules = QcBinding(RULES)
 _tdx_product = _rules._tdx_product

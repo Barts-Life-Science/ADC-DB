@@ -239,6 +239,38 @@ def _attributes():
                .withColumn("implant_sterilisation_date", cerner_date("implant_sterilisation_raw")))
 
 
+# ==== DEVICE_PRODUCT_V1 (2026-11-30): product fields for the OMOP Device Extension (DEVICE_METADATA) ====
+# One row per device product in gold reference_device_product (registry GUDID/FDA > source/rule > LLM, each with its
+# source); exposures reach it through gold reference_device_exposure_product. Absent gold tables give NULL columns.
+DEVICE_PRODUCT_COLUMNS = [
+    "device_product_key", "product_resolution", "is_medical_device", "device_type", "brand_name", "brand_name_source",
+    "catalog_number", "manufacturer_name", "manufacturer_source", "canonical_manufacturer", "parent_company",
+    "primary_material", "is_implantable", "is_implantable_source", "is_active", "is_software", "fda_class",
+    "fda_class_source", "eu_class", "fda_medical_specialty", "fda_medical_specialty_source", "mhra_medical_specialty",
+    "ema_medical_specialty", "emdn_category", "is_single_use", "mri_safety_status", "contains_latex",
+    "llm_confidence", "llm_model",
+]
+
+
+def _device_product_fields(exposure_source):
+    """Exposure key -> product fields for one exposure source (implant_form or periop)."""
+    if not (gold_exists("reference_device_exposure_product") and gold_exists("reference_device_product")):
+        return None
+    link = (gold("reference_device_exposure_product").where(F.col("exposure_source") == exposure_source)
+            .select(F.col("exposure_key").alias("_dp_exposure_key"), "device_product_key", "product_resolution"))
+    product = gold("reference_device_product")
+    cols = [col_or_null(product, c) for c in DEVICE_PRODUCT_COLUMNS if c not in ("device_product_key", "product_resolution")]
+    return link.join(product.select("device_product_key", *cols), "device_product_key", "left")
+
+
+def _with_device_product(df, key_col, exposure_source):
+    """Left-join the product fields on key_col; NULL product columns when gold does not have them yet."""
+    fields = _device_product_fields(exposure_source)
+    if fields is None:
+        return df.select("*", *[F.lit(None).cast("string").alias(c) for c in DEVICE_PRODUCT_COLUMNS])
+    return df.join(fields, F.col(key_col).cast("string") == F.col("_dp_exposure_key"), "left").drop("_dp_exposure_key")
+
+
 # DEVICE_PERSON_RULE_V1 (2026-11-11): an exposure needs a person, as in PMS pharma (pms.person_present): gold nulls
 # person_id for a person outside scope (one 2026-11-08 implant), and pms_patient then held a NULL person, which has no
 # primary key and failed the browser publish ("join targets without a primary key: ['pms_patient']").
@@ -275,6 +307,7 @@ def pms_device_exposure():
             .join(_laterality(), "patient_event_key", "left")
             .join(_site_families(), "patient_event_key", "left")
             .join(_attributes(), "patient_event_key", "left"))
+    out = _with_device_product(out, "implant_event_id", "implant_form")  # DEVICE_PRODUCT_V1
     return out.select(
         F.col("patient_event_key").alias("exposure_id"),
         "person_id", "encounter_id",
@@ -291,6 +324,7 @@ def pms_device_exposure():
          .when(F.col("udi_di").isNotNull(), F.lit("udi_other"))
          .otherwise(F.lit("manual_or_none")).alias("udi_capture_evidence"),
         *[F.col(c) for c in d.columns if c != "_dm_event_id"],
+        *[F.col(c) for c in DEVICE_PRODUCT_COLUMNS],  # DEVICE_PRODUCT_V1
         F.col("procedure_source_code").alias("implant_procedure_code"),
         F.col("procedure_source_display").alias("implant_procedure_display"),
         # INSR_W6 W6.04 (L1288, F7): 0 = not recorded (the source never records the implanter), so NULL.
@@ -309,6 +343,29 @@ def pms_device_exposure():
         F.coalesce("attribute_conflicts", F.array().cast("array<string>")).alias("attribute_conflicts"),
         F.lit(RULES_VERSION).alias("rules_version"),
     )
+
+
+# DEVICE_PRODUCT_V1 (2026-11-30): theatre devices are in PMS scope (Ben, 2026-11-30).
+@dp.materialized_view(
+    name="pms_procedural_device_exposure",
+    comment=("One device used or left in place during an operation, documented in theatre nursing records (chest "
+             "drains, urinary catheters, reusable instrument trays, theatre equipment, diathermy, tourniquets, skin "
+             "closures, dressings, packing, drains/tubes, high-cost items, pacing wires), from gold "
+             "clinical_theatre_device, with the DEVICE_METADATA product fields of reference_device_product."),
+    cluster_by=["person_id"],
+)
+@dp.expect_all_or_drop(DEVICE_PERSON_RULE)
+def pms_procedural_device_exposure():
+    if not gold_exists("clinical_theatre_device"):
+        raise RuntimeError("gold clinical_theatre_device is missing: run the gold specialist pipeline first")
+    t = gold("clinical_theatre_device")
+    base = t.select(
+        F.col("patient_event_key").alias("procedural_device_id"), "person_id", "encounter_id",
+        F.col("event_datetime").alias("device_event_datetime"), "documentation_section", "device_kind",
+        "device_use_type", "descriptor", "product_number", "batch_number", "size", "body_site", "tray_number",
+        "sterilisation_batch", "unit_number", "loan_item", F.col("theatre_device_key").alias("_theatre_device_key"))
+    return (_with_device_product(base, "_theatre_device_key", "periop").drop("_theatre_device_key")
+            .withColumn("rules_version", F.lit(RULES_VERSION)))
 
 
 # COMMAND ----------
@@ -1016,4 +1073,3 @@ def pms_dataset():
                "n_patient_revisions_unattributed_after_index"})
     return j.select(*[c for c in j.columns if c not in skip], *firsts, *counts, *extra, *flags,
                     F.lit(RULES_VERSION).alias("rules_version"))
-

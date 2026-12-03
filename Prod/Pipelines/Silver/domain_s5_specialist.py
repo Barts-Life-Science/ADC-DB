@@ -10,9 +10,10 @@ modules declare exactly the datasets the partition gives the domain, then declar
 from pyspark.sql import SparkSession
 
 from silver_core import journey_core as core
-from silver_tables.specialist import baby_delivery, critical_care_activity, critical_care_admission, critical_care_daily_score, critical_care_period, device, device_mapping, event_feeds, labour_delivery, maternity_care_contact, neonatal_care_day, neonatal_care_day_activity, neonatal_care_day_high_cost_drug, neonatal_episode, neonatal_examination, patient_safety_products, registry_acs_transfer, registry_cardiac_mdt, registry_coronary_lesion, registry_coronary_procedure, registry_device, registry_entry, registry_eracs_episode, registry_mortality_review, registry_noncoronary_procedure, registry_observations, registry_surgery_episode, registry_surgery_followup, registry_surgery_procedure, safety_incident_index_lane
+from silver_tables.specialist import baby_delivery, critical_care_activity, critical_care_admission, critical_care_daily_score, critical_care_period, device, device_mapping, device_product, event_feeds, labour_delivery, maternity_care_contact, neonatal_care_day, neonatal_care_day_activity, neonatal_care_day_high_cost_drug, neonatal_episode, neonatal_examination, patient_safety_products, registry_acs_transfer, registry_cardiac_mdt, registry_coronary_lesion, registry_coronary_procedure, registry_device, registry_entry, registry_eracs_episode, registry_mortality_review, registry_noncoronary_procedure, registry_observations, registry_surgery_episode, registry_surgery_followup, registry_surgery_procedure, safety_incident_index_lane
 
 DOMAIN = "S5_specialist"
+# DEVICE_PRODUCT_V1 (2026-11-30): + specialist.device_product (3 datasets)
 DATASETS = [
     "_clinical_baby_delivery_metadata",
     "_clinical_critical_care_activity_metadata",
@@ -84,10 +85,13 @@ DATASETS = [
     "clinical_safety_incident_lfpse",
     "clinical_safety_incident_participant",
     "clinical_safety_incident_status",
+    "clinical_theatre_device",
+    "reference_device_exposure_product",
     "reference_device_mapping",
+    "reference_device_product",
     "text_safety_document",
 ]
-MODULES = [baby_delivery, critical_care_activity, critical_care_admission, critical_care_daily_score, critical_care_period, device, device_mapping, event_feeds, labour_delivery, maternity_care_contact, neonatal_care_day, neonatal_care_day_activity, neonatal_care_day_high_cost_drug, neonatal_episode, neonatal_examination, patient_safety_products, registry_acs_transfer, registry_cardiac_mdt, registry_coronary_lesion, registry_coronary_procedure, registry_device, registry_entry, registry_eracs_episode, registry_mortality_review, registry_noncoronary_procedure, registry_observations, registry_surgery_episode, registry_surgery_followup, registry_surgery_procedure, safety_incident_index_lane]
+MODULES = [baby_delivery, critical_care_activity, critical_care_admission, critical_care_daily_score, critical_care_period, device, device_mapping, device_product, event_feeds, labour_delivery, maternity_care_contact, neonatal_care_day, neonatal_care_day_activity, neonatal_care_day_high_cost_drug, neonatal_episode, neonatal_examination, patient_safety_products, registry_acs_transfer, registry_cardiac_mdt, registry_coronary_lesion, registry_coronary_procedure, registry_device, registry_entry, registry_eracs_episode, registry_mortality_review, registry_noncoronary_procedure, registry_observations, registry_surgery_episode, registry_surgery_followup, registry_surgery_procedure, safety_incident_index_lane]
 
 spark = SparkSession.builder.getOrCreate()
 configured = spark.conf.get("journey.silver_domain", "")

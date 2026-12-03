@@ -12,6 +12,7 @@ import pyspark.sql.functions as F
 from silver_core.active_rows import active_rows
 from silver_core.journey_core import spark
 from silver_core.value_policy import mill_fk
+from silver_tables._common.journey import _anon_output_or_null  # ANON_TEXT_PUBLISH_V1
 
 
 from silver_core.table_spec import (CrossQc, CrossQcBinding, TableCollector, ValuePolicy,
@@ -60,11 +61,26 @@ def subject_key_with_system(person_id, source_table, source_row_id):
     )
 
 
+# ANON_TEXT_PUBLISH_V1: bronze anonymised output column per source text column (the anon engine's registration for
+# feeds prearrival, tracking_location_stay, pending_movement, location_attribute_history).
+FLOW_ANON_TEXT = {'clinical_prearrival': {'CHIEF_COMPLAINT': 'anon_chief_complaint'},
+    'clinical_tracking_location_stay': {'TRACKING_REASON_COMMENT': 'anon_tracking_reason_comment'},
+    'clinical_pending_movement': {'TRANSACTION_REASON': 'anon_transaction_reason'},
+    'reference_location_attribute_history': {'VALUE_STRING': 'anon_value_string', 'DESCRIPTION': 'anon_description'}}
+
+
 def canonical(source_name, target_name, keys, key_name, namespace):
     # Normalize a configured patient-flow bronze feed: standardize names, construct stable keys,
     # and carry identity, record status and source-derived load timestamps.
     # ACTIVE_ROWS_V1: bronze rows that are not active never enter silver; the rule lives in silver_active_rows.py.
     source = active_rows(spark.read.table(f"{BRONZE}.{source_name}"), f"{BRONZE}.{source_name}")
+    # ANON_TEXT_PUBLISH_V1: text with an anonymised version is published only as that version, while it is current
+    # (anonymized, and the engine's source-text hash matches today's text); the source text columns are dropped
+    # (Ben 2026-11-30). The hash reads the bronze column names, so this runs before they are lower-cased.
+    anon_text = FLOW_ANON_TEXT.get(target_name, {})
+    for anon_column in anon_text.values():
+        source = source.withColumn(anon_column, _anon_output_or_null(source, anon_column, list(anon_text)))
+    source = source.drop(*anon_text)
     df = source.select(*[F.col(column).alias(column.lower()) for column in source.columns])
     if target_name == "clinical_prearrival":
         df = df.withColumnRenamed("linked_person_id", "person_id").withColumnRenamed("linked_encntr_id", "encounter_id")

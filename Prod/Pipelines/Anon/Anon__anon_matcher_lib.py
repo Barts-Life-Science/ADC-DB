@@ -174,9 +174,30 @@ NAME_STOPWORDS = {
     "OF", "AND", "THE",
 }
 
+# RELATIVE_STOPWORDS_V1 (2026-11-30): words found in relatives' and informants' name fields that are placeholders or
+# relationship/role words, not names (6_mgmt.anon.person_identifier_current, 2026-11-30: "SEE SURNAME" for 406,775
+# patients, "NOT KNOWN", "MOTHER", "PATIENT" ...). As name tokens they made the redactor replace ordinary words in
+# that patient's text. Applied to relative and informant tokens only; a patient's own name is never filtered by
+# them. List approved by Ben 2026-11-30; words of three or more letters only (shorter tokens are never used).
+RELATIVE_STOPWORDS = {
+    # placeholders and form text
+    "SEE", "SURNAME", "FIRST", "NAME", "UNK", "NOT", "KNOWN", "KNOW", "NOWN", "NON", "NIL", "SAME", "PER",
+    "PATIENT", "PATIEN", "SELF", "GIVEN", "SPECIFIED", "PROVIDED", "DISCLOSED", "OBTAIN", "DID", "HAVE", "ONE",
+    "INFO", "DETAILS", "NOK", "NEXT", "KIN", "LAS", "ADDRESS",
+    # relationship roles
+    "MOTHER", "FATHER", "MUM", "DAD", "SON", "DAUGHTER", "WIFE", "HUSBAND", "SPOUSE", "PARTNER", "FRIEND",
+    "BROTHER", "SISTER", "CARER", "NEIGHBOUR", "AUNT", "UNCLE", "GRANDMOTHER", "GRANDFATHER", "NAN", "NANA",
+    "COUSIN", "NIECE", "NEPHEW", "GUARDIAN", "RELATIVE", "GIRLFRIEND", "BOYFRIEND", "FIANCE", "STEP", "LAW",
+    # care roles
+    "WORKER", "SOCIAL", "HOME", "MANAGER", "STAFF", "NURSING", "DOCTOR",
+}
 
-def expand_name_tokens(name):
-    """Yield the full name and each component token (>=3 chars, not a stopword)."""
+
+def expand_name_tokens(name, extra_stopwords=frozenset()):
+    """Yield the full name and each component token (>=3 chars, not a stopword).
+
+    extra_stopwords: further words to drop (RELATIVE_STOPWORDS for relatives and informants).
+    """
     if not name:
         return
     n = str(name).strip()
@@ -185,6 +206,7 @@ def expand_name_tokens(name):
     n_tokens = [
         token for token in TOKEN_SPLIT.split(n)
         if len(token) >= 3 and token.upper() not in NAME_STOPWORDS
+        and token.upper() not in extra_stopwords
     ]
     if not n_tokens:
         return
@@ -193,11 +215,11 @@ def expand_name_tokens(name):
     yield from n_tokens
 
 
-def collect_tokens(name_list):
+def collect_tokens(name_list, extra_stopwords=frozenset()):
     """Flatten raw names into a deduplicated list of search tokens."""
     seen, output = set(), []
     for raw in name_list or []:
-        for token in expand_name_tokens(raw):
+        for token in expand_name_tokens(raw, extra_stopwords):
             key = token.upper()
             if key in seen:
                 continue
@@ -244,8 +266,9 @@ def simple_phi_redaction(
     first_tokens = _filter_whitelist(collect_tokens(first_names))
     middle_tokens = _filter_whitelist(collect_tokens(middle_names))
     last_tokens = _filter_whitelist(collect_tokens(last_names))
-    relative_tokens = _filter_whitelist(collect_tokens(relatives))
-    informant_tokens = _filter_whitelist(collect_tokens(informants))
+    # RELATIVE_STOPWORDS_V1 (2026-11-30): placeholder and relationship words are not relatives' names
+    relative_tokens = _filter_whitelist(collect_tokens(relatives, RELATIVE_STOPWORDS))
+    informant_tokens = _filter_whitelist(collect_tokens(informants, RELATIVE_STOPWORDS))
 
     text = _redact_name_tokens(text, alias_tokens, "[[PATIENT IDENTIFIER]]")
     text = _redact_name_tokens(text, first_tokens, "[[PATIENT FORENAME]]")
@@ -406,9 +429,11 @@ def _match_context(text, start, end, radius=60):
 
 def _identifier_value_matches(output, text, category, values, whitelist=None):
     whitelist_lower = {word.lower() for word in whitelist or []}
+    # RELATIVE_STOPWORDS_V1 (2026-11-30): relatives and informants drop the same words as redaction does
+    extra = RELATIVE_STOPWORDS if category in ("relative", "informant") else frozenset()
     seen = set()
     for value in values or []:
-        for token in collect_tokens([value]):
+        for token in collect_tokens([value], extra):
             if token.lower() in whitelist_lower:
                 continue
             key = token.upper()

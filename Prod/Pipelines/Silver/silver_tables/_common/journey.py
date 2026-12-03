@@ -10,6 +10,7 @@ Generated once by INSR R3 (release INSR_20261029); edit this file directly from 
 from pyspark.sql.window import Window
 import pyspark.sql.functions as F
 from silver_core.cross_qc import _r1_attach_silver_arm
+from silver_markup_text import MARKUP_NORMALISER_VERSION, MARKUP_SNIFF_REGEX, plain_text_column  # MARKUP_NORMALISE_V1
 from silver_core.journey_core import (
     SNOMED_URI,
     _RTF_PARSER_VERSION,
@@ -421,6 +422,12 @@ def _presenting_complaint_canonical():
 
     txt = read_source(SRC_TEXT_EVENTS).where("EVENT_CD=3844529")
     ttext = txt.TEXT_RESULT
+    # ANON_TEXT_PUBLISH_V1: complaint text over 100 characters has an anonymised version (anon feed text_event) and publishes
+    # only that, while current; shorter text has none and stays as recorded (Ben 2026-11-30).
+    ptext = F.when(
+        F.coalesce(F.length(F.expr("nullif(trim(TEXT_RESULT), '')")) > 100, F.lit(False)),
+        _anon_output_or_null(txt, "anon_text_result", ["TEXT_RESULT"]),
+    ).otherwise(ttext)
     tkey, tsys = subject_key_with_system(
         [("urn:cerner:person_id", txt.PERSON_ID)], SRC_TEXT_EVENTS, txt.EVENT_ID)
     text = txt.where(F.length(F.trim(ttext)).between(1, 120)).select(
@@ -431,7 +438,7 @@ def _presenting_complaint_canonical():
         F.lit(1).cast("int").alias("statement_sequence"), txt.RESULT_DT_TM.alias("event_datetime"),
         txt.RESULT_DT_TM_LOCAL.alias("event_datetime_local"),
         F.lit("Emergency").alias("encounter_class"), F.lit("urn:cerner:clinical-event:presenting-complaint-text").alias("source_coding_system"),
-        F.lower(F.trim(F.regexp_replace(ttext, r"\s+", " "))).alias("source_code"), ttext.alias("source_display"),
+        F.lower(F.trim(F.regexp_replace(ptext, r"\s+", " "))).alias("source_code"), ptext.alias("source_display"),
         F.lit(None).cast("string").alias("complaint_group_display"),
         F.when(F.coalesce(txt.SOURCE_DELETED_IND, F.lit(False)), "retracted").otherwise("active").alias("record_status"),
         txt.RESULT_DT_TM.alias("record_status_effective_from"),
@@ -1070,6 +1077,9 @@ def _endobase_document_canonical():
         .where(F.coalesce(F.col("SOURCE_PRESENT_IND"), F.lit(True)))
         .where(_present(F.col("TERM_TEXT")))
     )
+    # ANON_TEXT_PUBLISH_V1: each term's current anonymised text (bronze feed endobase_exam). The exam's anonymised document
+    # and its sections exist only when every term has one.
+    t = t.withColumn("_anon_term_text", _anon_output_or_null(t, "anon_term_text", ["TERM_TEXT"]))
     ordered_term = F.struct(
         F.coalesce(F.col("SECTION_TAB_ID").cast("long"), F.lit(2147483647)).alias("section_sort"),
         F.coalesce(F.col("SUBSECTION_TAB_ID").cast("long"), F.lit(2147483647)).alias("subsection_sort"),
@@ -1078,6 +1088,7 @@ def _endobase_document_canonical():
         F.col("SECTION_TAB_ID").cast("string").alias("section_tab_id"),
         F.col("SUBSECTION_TAB_ID").cast("string").alias("subsection_tab_id"),
         F.col("TERM_TEXT").alias("term_text"),
+        F.col("_anon_term_text").alias("anon_term_text"),
         
     )
     assembled = (
@@ -1087,6 +1098,7 @@ def _endobase_document_canonical():
             F.min("CREATED_TS").alias("_first_authored_ts"),
             F.max("ADC_UPDT").alias("_term_loaded_at"),
             F.count(F.lit(1)).cast("long").alias("_term_count"),
+            F.count("_anon_term_text").cast("long").alias("_anon_term_count"),
             F.countDistinct("PERSON_ID").alias("_term_person_count"),
             F.max("PERSON_ID").alias("_term_person_id"),
         )
@@ -1094,7 +1106,13 @@ def _endobase_document_canonical():
             "_document_text",
             F.expr("concat_ws('\\n', transform(_ordered_terms, x -> x.term_text))"),
         )
-        .withColumn("_anon_document_text", F.lit(None).cast("string"))
+        .withColumn(
+            "_anon_document_text",
+            F.when(
+                F.col("_anon_term_count") == F.col("_term_count"),
+                F.expr("concat_ws('\\n', transform(_ordered_terms, x -> x.anon_term_text))"),
+            ),
+        )
         .withColumn(
             "_sections_json",
             F.expr("""
@@ -1106,10 +1124,16 @@ def _endobase_document_canonical():
                     'section_tab_id=', coalesce(x.section_tab_id, 'null'),
                     ';subsection_tab_id=', coalesce(x.subsection_tab_id, 'null')
                   ),
-                  'section_text', x.term_text
+                  'section_text', x.anon_term_text
                 )
               ))
             """),
+        )
+        # sections carry anonymised term text, so they exist only when the whole exam is anonymised
+        .withColumn(
+            "_sections_json",
+            F.when(F.col("_anon_term_count") == F.col("_term_count"), F.col("_sections_json"))
+            .otherwise(F.lit("[]")),
         )
         .alias("a")
     )
@@ -1248,6 +1272,10 @@ def _neonatal_narrative_document_canonical():
         "EntityID", "BABY_PERSON_ID", "ADC_UPDT", "SOURCE_PRESENT_IND",
         "DischargeSummaryCompletedBy", "DischargeSummaryCompletedBy_Grade",
         *_NEO_NARRATIVE_FIELDS,
+        # ANON_TEXT_PUBLISH_V1: each field's current anonymised text. The engine hashes all six fields together
+        # (feed neonatal_episode_narrative), so a change to any field makes every field's output stale.
+        *[_anon_output_or_null(s, _NEO_NARRATIVE_ANON_OUTPUTS[field], _NEO_NARRATIVE_FIELDS).alias(f"_anon_{field}")
+          for field in _NEO_NARRATIVE_FIELDS],
     )
     stacked = None
     for narrative_field in _NEO_NARRATIVE_FIELDS:
@@ -1256,7 +1284,7 @@ def _neonatal_narrative_document_canonical():
             "DischargeSummaryCompletedBy", "DischargeSummaryCompletedBy_Grade",
             F.lit(narrative_field).alias("narrative_field"),
             F.col(narrative_field).alias("narrative_text"),
-            F.lit(None).cast("string").alias("anon_narrative_text"),
+            F.col(f"_anon_{narrative_field}").alias("anon_narrative_text"),
         ).where(
             F.col("narrative_text").isNotNull()
             & (F.trim(F.col("narrative_text")) != "")
@@ -1328,7 +1356,7 @@ def _neonatal_narrative_document_canonical():
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        d.anon_narrative_text.alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         F.lit("urn:badgernet:narrative-field").alias("_label_system"),
         F.lower(F.trim(d.narrative_field)).alias("_label_key"),
@@ -1354,6 +1382,17 @@ _NEO_NARRATIVE_FIELDS = [
     "FinalSummaryText", "BirthSummary", "EpisodeSummary",
     "DiagnosisDuringStay", "DrugsDuringStay", "MaternalMedicalNotes",
 ]
+
+
+# ANON_TEXT_PUBLISH_V1: the anon engine's output column for each narrative field (feed neonatal_episode_narrative).
+_NEO_NARRATIVE_ANON_OUTPUTS = {
+    "FinalSummaryText": "anon_final_summary_text",
+    "BirthSummary": "anon_birth_summary",
+    "EpisodeSummary": "anon_episode_summary",
+    "DiagnosisDuringStay": "anon_diagnosis_during_stay",
+    "DrugsDuringStay": "anon_drugs_during_stay",
+    "MaternalMedicalNotes": "anon_maternal_medical_notes",
+}
 
 
 SRC_MEDICONNECT_TYPE_MAP = "3_lookup.omop.mediconnect_device_type_map"
@@ -3606,6 +3645,12 @@ def _text_finding_canonical():
     # Assemble normalized text finding rows for downstream dataset builders, preserving the
     # existing source and identity rules.
     s = read_source(SRC_TEXT_EVENTS).alias("s")
+    # ANON_TEXT_PUBLISH_V1: the anon engine registers text results longer than 100 characters (feed text_event, its
+    # eligibility test below); those publish only their current anonymised text. Shorter results have no
+    # anonymised version and keep the source text (Ben 2026-11-30). The source text stays private
+    # (_source_value_text) for the document lane's hashes and hygiene.
+    has_anon_version = F.coalesce(F.length(F.expr("nullif(trim(TEXT_RESULT), '')")) > 100, F.lit(False))
+    anon_text_result = _anon_output_or_null(s, "anon_text_result", ["TEXT_RESULT"])
     natural = F.coalesce(s.EVENT_ID.cast("string"), s.ROW_HASH.cast("string"))
     event_id = stable_id("text_event:mill", natural)
     skey, ssys = subject_key_with_system(
@@ -3642,7 +3687,9 @@ def _text_finding_canonical():
         codeable_concept(
             coding_obj(F.lit("urn:cerner:code_value"), s.EVENT_CD, event_display, True)
         ).alias("finding_code"), s["FINDING_MAPPING"].alias("_r1_finding_mapping"), s["FINDING_MAP_KEY"].alias("_r1_finding_map_key"), s["FINDING_MAP_COMPONENTS_JSON"].alias("_r1_finding_components_json"), s["FINDING_VALUE_MAPPING"].alias("_r1_finding_value_mapping"), s["FINDING_VALUE_MAP_KEY"].alias("_r1_finding_value_map_key"), s["FINDING_VALUE_MAP_COMPONENTS_JSON"].alias("_r1_finding_value_components_json"),
-        F.lit("text").alias("finding_kind"), s.TEXT_RESULT.alias("value_text"),
+        F.lit("text").alias("finding_kind"),
+        F.when(has_anon_version, anon_text_result).otherwise(s.TEXT_RESULT).alias("value_text"),  # ANON_TEXT_PUBLISH_V1
+        s.TEXT_RESULT.alias("_source_value_text"),
         F.lit(None).cast("timestamp").alias("value_datetime"),
         F.lit(None).cast("string").alias("value_code"),
         F.lit(None).cast("string").alias("value_display"),
@@ -3675,7 +3722,7 @@ def _text_finding_canonical():
         s.OMOP_MANUAL_VALUE_CONCEPT_ID.cast("string").alias("_omop_value_code"),
         s.OMOP_MANUAL_VALUE_CONCEPT_NAME.alias("_omop_value_display"),
         s.OMOP_MANUAL_VALUE_CONCEPT_DOMAIN.alias("_omop_value_domain"),
-        F.lit(None).cast("string").alias("_anon_document_text"),
+        anon_text_result.alias("_anon_document_text"),  # ANON_TEXT_PUBLISH_V1
         F.lit(None).cast("string").alias("_anon_document_status"),
         _generic_payload(s).alias("_payload"), route.alias("_route"),
     )
@@ -4183,7 +4230,7 @@ def _pathology_report_document_base(rows):
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        F.col("r._anon_report_text").alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         F.lit("urn:barts:pathology:role").alias("_label_system"),
         F.lower(F.concat_ws(":",
@@ -4328,6 +4375,7 @@ def _order_comment_document_canonical():
     c = read_source(SRC_ORDER_COMMENT).where(
         F.expr(ORDER_COMMENT_DOCUMENT_PREDICATE)
     ).alias("c")
+    anon_text = _anon_output_or_null(c, "anon_comment_text", ["COMMENT_TEXT"])  # ANON_TEXT_PUBLISH_V1
     o = read_source(SRC_ORDERS).select(
         F.col("ORDER_ID").alias("_o_order_id"),
         F.col("PERSON_ID").alias("_o_person_id"),
@@ -4418,7 +4466,7 @@ def _order_comment_document_canonical():
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        anon_text.alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         F.lit("urn:cerner:order-comment-type").alias("_label_system"),
         c.COMMENT_TYPE_CD.cast("string").alias("_label_key"),
@@ -4441,6 +4489,7 @@ def _elective_access_comment_document_canonical():
     s = read_source(SRC_EAL_COMMENT).where(
         F.expr(ELECTIVE_ACCESS_COMMENT_PREDICATE)
     ).alias("s")
+    anon_text = _anon_output_or_null(s, "anon_comments", ["COMMENTS"])  # ANON_TEXT_PUBLISH_V1
     natural = F.concat_ws(
         ":", s.SOURCE_SYSTEM_OID.cast("string"), s.WAITING_LIST_OID.cast("string")
     )
@@ -4506,7 +4555,7 @@ def _elective_access_comment_document_canonical():
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        anon_text.alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         F.lit("urn:luna:eal-comment").alias("_label_system"),
         F.lit("elective_access_comment").alias("_label_key"),
@@ -4528,9 +4577,10 @@ SRC_IQEMO_NOTE = "4_prod.bronze.map_iqemo_patient_note"
 def _iqemo_note_document_canonical():
     # IQEMO_NOTES_FORMS_V1: iQemo patient notes (nursing, pharmacy, scheduling, imported notes and replies), every
     # non-blank note (Ben 2026-11-27). The document type is the note category (a reply takes the category of the note
-    # it answers; bronze NOTE_CATEGORY_SOURCE). iQemo times are UK wall clock. Like every other lane, the anonymised
-    # text stays in bronze (anon_note_text, anonymisation feed iqemo_patient_note); document_text_anonymised is NULL.
+    # it answers; bronze NOTE_CATEGORY_SOURCE). iQemo times are UK wall clock. The anonymised text is bronze
+    # anon_note_text (anonymisation feed iqemo_patient_note), published while current (ANON_TEXT_PUBLISH_V1).
     s = read_source(SRC_IQEMO_NOTE).where(F.trim(F.col("NOTE_TEXT")) != "").alias("s")
+    anon_text = _anon_output_or_null(s, "anon_note_text", ["NOTE_TEXT"])  # ANON_TEXT_PUBLISH_V1
     row_id = s.PATIENT_NOTE_ID.cast("string")
     event_id = stable_id("document:iqemo_patient_note", s.PATIENT_NOTE_ID)
     skey, ssys, status = _iqemo_subject(s, SRC_IQEMO_NOTE, row_id)
@@ -4583,7 +4633,7 @@ def _iqemo_note_document_canonical():
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        anon_text.alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         system.alias("_label_system"), source_code.alias("_label_key"),
         F.lit("iqemo_patient_note").alias("source_feed"),
@@ -4660,6 +4710,8 @@ def _pathology_document_alias_map(alias_type, prefix):
 def _pathology_report_document_text_rows():
     # Select pathology report versions with nonblank report text.
     r = read_source(SRC_PATHOLOGY_REPORT_VERSIONS)
+    # ANON_TEXT_PUBLISH_V1: the version's current anonymised text (bronze feed pathology_report).
+    r = r.withColumn("_anon_report_text", _anon_output_or_null(r, "anon_report_text", ["report_text"]))
     return r.where(r.report_text.isNotNull() & (F.trim(r.report_text) != ""))
 
 
@@ -4809,16 +4861,23 @@ def _document_hygiene(df):
     # Clean Cerner blob control characters and recalculate the document text-derived fields
     # consistently.
     controlled_feed = F.col("source_feed") == F.lit("mill_blob_text")
+    # MARKUP_NORMALISE_V1: every feed's document text (source and anonymised) and titles become plain text here, so
+    # text_sha256, text_length, content_class and truncation below describe the text that is published.
+    markup_seen = F.coalesce(F.col("document_text").rlike(MARKUP_SNIFF_REGEX), F.lit(False))
     out = (
-        df.withColumn(
+        df.withColumn("_markup_seen", markup_seen)
+        .withColumn(
             "document_text",
-            _hygiene_text(F.col("document_text"), controlled_feed),
+            plain_text_column(_hygiene_text(F.col("document_text"), controlled_feed)),
         )
         .withColumn(
             "document_text_anonymised",
-            _hygiene_text(F.col("document_text_anonymised"), controlled_feed),
+            plain_text_column(_hygiene_text(F.col("document_text_anonymised"), controlled_feed)),
         )
     )
+    for title_column in ("title", "source_parent_title"):
+        if title_column in out.columns:
+            out = out.withColumn(title_column, plain_text_column(F.col(title_column)))
     text = F.col("document_text")
     trimmed = F.trim(F.coalesce(text, F.lit("")))
     lowered = F.lower(trimmed)
@@ -4851,12 +4910,18 @@ def _document_hygiene(df):
         .otherwise(F.concat(F.col("post_processor_version"),
                             F.lit("+silver-control-strip-v1"))),
     ).otherwise(F.col("post_processor_version"))
+    # MARKUP_NORMALISE_V1: a document whose text carried markup records the plain-text conversion.
+    post_processor_version = F.when(
+        F.col("_markup_seen"),
+        F.concat_ws("+", post_processor_version, F.lit(MARKUP_NORMALISER_VERSION)),
+    ).otherwise(post_processor_version)
     source_class = F.lit("clinical")
     assembly_status = F.coalesce(F.col("_assembly_status"), F.lit("single"))
     chunk_count = F.coalesce(F.col("_chunk_count"), F.lit(1).cast("long"))
     tombstone = lowered == F.lit("deleted")
     return (
         out.withColumn("post_processor_version", post_processor_version)
+        .drop("_markup_seen")
         .withColumn("encoding", F.coalesce(F.col("encoding"), F.lit("UTF-8")))
         .withColumn("language", F.lit("en"))
         .withColumn("text_sha256", F.sha2(F.coalesce(text, F.lit("")), 256))
@@ -4870,6 +4935,8 @@ def _document_hygiene(df):
         .withColumn("source_class", source_class)
         .withColumn("assembly_status", assembly_status)
         .withColumn("chunk_count", chunk_count)
+        # ANON_TEXT_PUBLISH_V1: true when the document has current anonymised text (document_text_anonymised)
+        .withColumn("text_is_anonymised", F.col("document_text_anonymised").isNotNull())
         .withColumn("record_status", F.when(tombstone, F.lit("retracted"))
                     .otherwise(F.col("record_status")))
         .withColumn(
@@ -4980,16 +5047,16 @@ def _text_document_canonical():
         F.col("result_status_code").cast("string").alias("result_status_code"),  # BBR_FOLDIN_V1 BBR-17
         F.col("result_status_display").alias("result_status_display"),  # BBR_FOLDIN_V1 BBR-17
         F.col("_source_row_id").alias("version_id"),
-        F.col("value_text").alias("document_text"),
+        F.col("_source_value_text").alias("document_text"),
         F.lit("[]").alias("_sections_json"),
         F.lit(None).cast("string").alias("parser_version"),
         F.lit(None).cast("string").alias("decompressor_version"),
         F.lit(None).cast("string").alias("post_processor_version"),
         F.lit("text/plain").alias("content_type"),
         F.lit(None).cast("string").alias("encoding"),
-        F.sha2(F.coalesce(F.col("value_text"), F.col("patient_event_key")), 256)
+        F.sha2(F.coalesce(F.col("_source_value_text"), F.col("patient_event_key")), 256)
          .alias("text_sha256"),
-        F.length(F.col("value_text")).cast("long").alias("text_length"),
+        F.length(F.col("_source_value_text")).cast("long").alias("text_length"),
         "record_status", "record_status_effective_from", "record_status_effective_to",
         "confidentiality_code", "vip_ind", "withheld_identity_ind",
         F.lit("null").alias("_sensitivity_labels_json"),
@@ -5003,7 +5070,7 @@ def _text_document_canonical():
         F.lit(None).cast("string").alias("source_parent_tag"),
         F.lit(None).cast("string").alias("source_tag"),
         F.lit(None).cast("string").alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        F.col("_anon_document_text").alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         F.lit(False).alias("text_is_anonymised"),
         F.lit("urn:cerner:code_value:pair").alias("_label_system"),
         F.concat_ws(":",
@@ -5071,6 +5138,7 @@ def _mill_blob_document_canonical():
     # the existing source and identity rules.
     raw = read_source(SRC_MILL_BLOB_TEXT).where(F.col("STATUS") == F.lit("Decoded"))
     b = _mill_blob_version_rows(raw).alias("b")
+    anon_text = _anon_output_or_null(b, "anon_text", ["BLOB_TEXT"])  # ANON_TEXT_PUBLISH_V1
     e = read_source(SRC_ENCOUNTER).select(
         F.col("ENCNTR_ID").alias("_context_encounter_id"),
         F.col("PERSON_ID").alias("_context_person_id"),
@@ -5192,7 +5260,7 @@ def _mill_blob_document_canonical():
         b.PARENT_EVENT_TAG.alias("source_parent_tag"),
         b.EVENT_TAG.alias("source_tag"),
         b.EVENT_RECORD_STATUS_DISPLAY.alias("source_record_status"),
-        F.lit(None).cast("string").alias("document_text_anonymised"),
+        anon_text.alias("document_text_anonymised"),  # ANON_TEXT_PUBLISH_V1
         anon_fallback.alias("text_is_anonymised"),
         F.when(has_event, F.lit("urn:cerner:code_value:pair")).alias("_label_system"),
         F.when(has_event,
@@ -5227,16 +5295,20 @@ def _mill_blob_document_canonical():
 def _pacs_report_document_canonical():
     # Assemble normalized pacs report document rows for downstream dataset builders, preserving
     # the existing source and identity rules.
-    r = read_source(SRC_PACS_REPORT).alias("r")
+    r = read_source(SRC_PACS_REPORT)
+    # ANON_TEXT_PUBLISH_V1: anonymised text of each text source, current only (bronze feeds pacs_report, pacs_report_bridge).
+    r = r.withColumn("_native_anon_text", _anon_output_or_null(r, "anon_report_text", ["REPORT_TEXT"])).alias("r")
     # PACS integration v1: bridge v4 keeps source-absent rows as tombstones with their old text.
-    b = read_source(SRC_PACS_TEXT_BRIDGE).where(
+    bridge_source = read_source(SRC_PACS_TEXT_BRIDGE).where(
         F.coalesce(F.col("SOURCE_PRESENT_IND"), F.lit(True))
-    ).select(
+    )
+    b = bridge_source.select(
         F.col("REPORT_ID").alias("_bridge_report_id"),
         F.col("EVENT_ID").alias("_bridge_event_id"),
         F.col("BRIDGED_TEXT").alias("_bridged_text"),
         F.col("BRIDGED_TEXT_FORMAT").alias("_bridged_format"),
         F.col("BRIDGED_TEXT_PARSER_VERSION").alias("_bridged_parser"),
+        _anon_output_or_null(bridge_source, "anon_bridged_text", ["BRIDGED_TEXT"]).alias("_bridged_anon_text"),  # ANON_TEXT_PUBLISH_V1
     ).alias("b")
     r = r.join(b, r.PACS_REPORT_ID == F.col("_bridge_report_id"), "left")
     examination = (
@@ -5284,7 +5356,10 @@ def _pacs_report_document_canonical():
         r.REPORT_TEXT.isNotNull() & (F.trim(r.REPORT_TEXT) != ""), r.REPORT_TEXT
     )
     source_document_text = F.coalesce(native_text, F.col("_bridged_text"))
-    source_document_text_anonymised = F.lit(None).cast("string")
+    # ANON_TEXT_PUBLISH_V1: the anonymised version of whichever text source the document uses.
+    source_document_text_anonymised = F.when(native_text.isNotNull(), F.col("_native_anon_text")).otherwise(
+        F.col("_bridged_anon_text")
+    )
     text_format = F.when(native_text.isNotNull(), r.REPORT_TEXT_FORMAT).otherwise(
         F.col("_bridged_format")
     )
@@ -5294,7 +5369,9 @@ def _pacs_report_document_canonical():
     document_text = F.when(
         is_rtf & source_document_text.isNotNull(), _strip_rtf_text(source_document_text)
     ).otherwise(source_document_text)
-    document_text_anonymised = source_document_text_anonymised
+    document_text_anonymised = F.when(  # the same RTF stripping as document_text
+        is_rtf & source_document_text_anonymised.isNotNull(), _strip_rtf_text(source_document_text_anonymised)
+    ).otherwise(source_document_text_anonymised)
     parser_version = (
         F.when(is_rtf & source_document_text.isNotNull(), F.lit(_RTF_PARSER_VERSION))
         .when(native_text.isNotNull(), F.lit("pacs-native-v1"))
@@ -6349,7 +6426,7 @@ def _endoscopy_finding_canonical_pregate():
         event_time.alias("event_datetime_local"),
         F.lit(None).cast("timestamp").alias("event_end_datetime_local"),
         F.lit("urn:endobase:dgvs-term").alias("source_coding_system"),
-        source_code.alias("source_code"), t.TERM_TEXT.alias("source_display"),
+        source_code.alias("source_code"), t._anon_term_text.alias("source_display"),
         t._finding_code_json.alias("_finding_code_json"),
         F.when(t.ENDOBASE_EXAM_ID.isNotNull(),
                stable_id("procedure:endobase_exam", t.ENDOBASE_EXAM_ID))
@@ -6376,9 +6453,9 @@ def _endoscopy_finding_canonical_pregate():
         F.lit(SRC_ENDOBASE_EXAM_TERM).alias("_source_table"),
         t.ENDOBASE_EXAM_TERM_ID.cast("string").alias("_source_row_id"),
         t.SNOMED_CODE.cast("string").alias("_snomed_code"),
-        t.TERM_TEXT.alias("_snomed_display"),
+        t._anon_term_text.alias("_snomed_display"),
         t.OMOP_CONCEPT_ID.cast("string").alias("_omop_code"),
-        t.TERM_TEXT.alias("_omop_display"),
+        t._anon_term_text.alias("_omop_display"),
     )
 
 
@@ -6392,14 +6469,17 @@ def _endobase_term_base():
     # Read Endobase examination terms and retain a source code or meaningful display-only
     # coding.
     t0 = read_source(SRC_ENDOBASE_EXAM_TERM)
+    # ANON_TEXT_PUBLISH_V1: term text is published only as its current anonymised version; the source text still decides
+    # the code fallback below (findings exclude free-text terms, and every other term has a DGVS id).
+    t0 = t0.withColumn("_anon_term_text", _anon_output_or_null(t0, "anon_term_text", ["TERM_TEXT"]))
     term_source_code = _code_or_display(t0.DGVS_TERM_ID.cast("string"), t0.TERM_TEXT)
     source_coding = coding_obj(F.lit("urn:endobase:dgvs-term"), term_source_code,
-                               t0.TERM_TEXT, True)
+                               t0._anon_term_text, True)
     snomed_coding = coding_obj(F.lit("http://snomed.info/sct"), t0.SNOMED_CODE,
-                               t0.TERM_TEXT, False,
+                               t0._anon_term_text, False,
                                "bronze.map_endobase_exam_term:c4", None)
     omop_coding = coding_obj(F.lit("urn:omop:concept_id"), t0.OMOP_CONCEPT_ID,
-                             t0.TERM_TEXT, False,
+                             t0._anon_term_text, False,
                              "bronze.map_endobase_exam_term:c4", None)
     finding_code_json = codeable_concept_json(source_coding, snomed_coding, omop_coding)
     t = (
@@ -7311,7 +7391,8 @@ def _elective_access_entry_canonical():
         s.ACTUAL_GUARANTEED_ACTIVITY_DT_TM_CLEAN.alias("actual_guaranteed_activity_datetime"),
         s.PLANNED_DT_TM_CLEAN.alias("planned_datetime"),
         s.EARLIEST_REASONABLE_OFFER_DT_TM_CLEAN.alias("earliest_reasonable_offer_datetime"),
-        s.ADMIT_DT_TM_CLEAN.alias("admit_datetime"), s.COMMENTS.alias("comments"),
+        s.ADMIT_DT_TM_CLEAN.alias("admit_datetime"),
+        _anon_output_or_null(s, "anon_comments", ["COMMENTS"]).alias("comments"),  # ANON_TEXT_PUBLISH_V1: anonymised only
         s.ACTIVE_IND.alias("active_ind"), s.CREATED_DT_TM.alias("created_datetime"),
         s.CREATED_BY_PRID.alias("created_by_prid"), s.MODIFIED_DT_TM.alias("modified_datetime"),
         s.MODIFIED_BY_PRID.alias("modified_by_prid"), s.PERSON_LINK_STATUS.alias("person_link_status"),
@@ -8296,11 +8377,9 @@ IMAGING_INTEGRATION_COLUMNS = [
     "native_image_count",
     "native_series_count",
     "measured_series_count",
-    "request_clinical_question",
-    "request_clinical_history",
-    "request_clinical_question_exam_segment",
+    # ANON_TEXT_PUBLISH_V1: the raw request text columns (request_clinical_question, request_clinical_history and their exam
+    # segments) are no longer published; their *_anonymised twins below are.
     "request_clinical_question_segment_status",
-    "request_clinical_history_exam_segment",
     "request_clinical_history_segment_status",
     "request_clinical_question_anonymised",
     "request_clinical_history_anonymised",
@@ -8318,10 +8397,6 @@ IMAGING_INTEGRATION_IG.update({
     "sectra_accession_number": ("4", "2"),
     "performed_datetime": ("1", "1"),
     "linked_report_event_id": ("0", "1"),
-    "request_clinical_question": ("4", "2"),
-    "request_clinical_history": ("4", "2"),
-    "request_clinical_question_exam_segment": ("4", "2"),
-    "request_clinical_history_exam_segment": ("4", "2"),
     "request_clinical_question_anonymised": ("3", "2"),
     "request_clinical_history_anonymised": ("3", "2"),
     "request_clinical_question_exam_segment_anonymised": ("3", "2"),

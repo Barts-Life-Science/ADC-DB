@@ -92,7 +92,8 @@ RULES = {
                                                                'match': '`sex_cd` = 0 AND `sex_display` IS '
                                                                         'NULL',
                                                                'table': 'clinical_prearrival'}},
-        tdx_substitutions=[('chief_complaint', 'anon_chief_complaint')]),
+        # ANON_TEXT_PUBLISH_V1: silver publishes only the anonymised column (anon_*), so there is nothing to substitute
+        tdx_substitutions=[]),
 }
 _rules = QcBinding(RULES)
 _tdx_product = _rules._tdx_product

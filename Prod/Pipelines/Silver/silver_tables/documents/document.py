@@ -85,7 +85,7 @@ DOCUMENT_PUBLIC_COLUMNS = [
     'supersedes_document_key',
     'version_ordinal',
     'is_latest_version',
-    'document_text',
+    # ANON_TEXT_PUBLISH_V1: raw document_text stays in the private document tables
     'parser_version',
     'decompressor_version',
     'post_processor_version',
@@ -751,10 +751,10 @@ COMMENTS = {'_text_document_metadata': {'columns': {'activity_date': 'Primary-ke
                                                'one day, or ok.',
                                'decompressor_version': 'Decompressor version used by bronze.',
                                'document_class': 'Source event-class display such as Document or mdoc.',
-                               'document_text': 'Identifiable source document text under default-deny '
-                                                'access.',
-                               'document_text_anonymised': 'Reserved NULL field; de-identification is '
-                                                           'applied at serve time.',
+                               'document_text_anonymised': 'Anonymised document text from the bronze anonymisation lane, '
+                                                           'published only while it matches the current '
+                                                           'source text; NULL until then. Silver never '
+                                                           'publishes the source text.',
                                'document_thread_key': 'Deterministic SHA-256 key for all versions of one '
                                                       'logical document.',
                                'document_type_source_code': 'Source code for the document type, retained '
@@ -972,14 +972,14 @@ COMMENTS = {'_text_document_metadata': {'columns': {'activity_date': 'Primary-ke
                                                     'result_status_display. BBR_FOLDIN_V1 BBR-17.',
                                'supersedes_document_key': 'Deterministic SHA-256 key of the directly '
                                                           'superseded document version.',
-                               'text_is_anonymised': 'Always false in silver; de-identification is applied '
-                                                     'at serve time.',
+                               'text_is_anonymised': 'True when document_text_anonymised holds the current '
+                                                     'anonymised text of this document version.',
                                'text_is_truncated': 'True when retained text length equals a known source or '
                                                     'parser cap (1000000, 65535, 32767, or 32000 '
                                                     'characters).',
                                'text_length': 'Retained document-text character count recomputed after '
                                               'parsing and post-processing.',
-                               'text_sha256': 'SHA-256 of retained document_text only; the anonymous '
+                               'text_sha256': 'SHA-256 of the source document text (not published); the anonymous '
                                               'alternative never changes this hash or any stable identifier. '
                                               'NULL is represented by the empty-string digest.',
                                'title': 'Source document title or label.',

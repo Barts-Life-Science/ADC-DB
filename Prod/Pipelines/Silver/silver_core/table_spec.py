@@ -83,7 +83,24 @@ def declare(spec):
             return value_policy.finish_public(spec.build(), policy)
         build_with_policy.__name__ = spec.build.__name__
         build = build_with_policy
+    # MARKUP_NORMALISE_V1: listed published text columns leave as plain text (silver_markup_columns, outside the core).
+    markup_columns = _markup_columns(spec)
+    if markup_columns:
+        inner = build
+
+        def build_plain_text():
+            """The builder's rows with document markup in the listed text columns converted to plain text."""
+            from silver_markup_text import plain_text_columns
+            return plain_text_columns(inner(), markup_columns)
+        build_plain_text.__name__ = spec.build.__name__
+        build = build_plain_text
     return getattr(dp, spec.kind)(**spec.options)(build)
+
+
+def _markup_columns(spec):
+    """MARKUP_NORMALISE_V1: the dataset's text columns to convert, by its published leaf name (none when unlisted)."""
+    from silver_markup_columns import MARKUP_TEXT_COLUMNS
+    return MARKUP_TEXT_COLUMNS.get(str(spec.options["name"]).rsplit(".", 1)[-1], ())
 
 
 # SRC_LINEAGE_V1: table modules declare source-input overrides with this type (defined in cross_qc, which reads it).
