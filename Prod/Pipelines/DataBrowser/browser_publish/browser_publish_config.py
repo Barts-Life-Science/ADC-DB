@@ -2208,7 +2208,17 @@ GOLD = DatasetProfile(
     # never published (ig_risk 4); SILVER_RELEASE_20261025 adds a hashed key
     # (a declared key is used only once the column exists)
     declared_keys={"clinical_v_imaging_accession": "accession_row_key",
-                   **{table: "row_key" for table in W3_ROW_KEY_TABLES}},
+                   **{table: "row_key" for table in W3_ROW_KEY_TABLES},
+                   # BROWSER_KEYS_20261203: release a5f1a007 (2026-12-02)
+                   # dropped these tables' joins ("source has no unique key").
+                   # The pathology pair is over EXACT_KEY_CHECK_MAX_ROWS, so
+                   # only the sampled estimate ran and it fell under the band.
+                   # No naming convention guesses the device key. A declared
+                   # key is always checked exactly, whatever the size.
+                   "clinical_pathology_result": "patient_event_key",
+                   "clinical_pathology_diagnosis_context":
+                       "pathology_diagnosis_context_key",
+                   "reference_device_exposure_product": "exposure_key"},
     declared_edges=GOLD_DECLARED_EDGES,
     dimension_prefixes=DIMENSION_PREFIXES,
     join_hubs=HUB_FOR_KEY,
