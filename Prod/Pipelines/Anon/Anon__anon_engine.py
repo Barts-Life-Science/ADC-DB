@@ -17,6 +17,7 @@ human-gated promotion runbook and must never be introduced here implicitly.
 # ANON_B1_PERF_20260904_V1
 # ANON_B1_MERGE_METRIC_20260905_V1
 # ANON_DRIFT_SETTLE_V1 (2026-11-28)
+# ANON_PLAN_ONCE_V1 (2026-12-06): one candidate pass per run + literal prefilter before the markup sniff
 import json
 import math
 import random
@@ -1512,6 +1513,54 @@ def _relative_stopword_requeue(cfg):
     )
 
 
+# ANON_PLAN_ONCE_V1 (2026-12-06): a literal prefilter in front of MARKUP_SNIFF_REGEX.
+# The sniff ran on the source text of every anonymised row below v3.5 (277M mill_blob_text rows) while planning.
+# Every alternative of the regex needs one of four things in the text:
+#   [\x00-\x08\x0B\x0C\x0E-\x1F]                               one of those control characters
+#   \{\\rtf   and   \\(X..|[TSREFHN]|\.(br|sp|..)...)\\         a backslash
+#   </?[A-Za-z][A-Za-z0-9]{0,9}(...)?/?>   and   <[?!][A-Za-z]   a "<"
+#   &(#[0-9]..|#[xX]..|[A-Za-z]..);                              an "&"
+# A text with none of them cannot match, so the regex only runs on texts that have one. The prefilter is derived
+# from this exact regex text; if Anon__markup_text ever changes the regex, the plain sniff is used instead.
+_MARKUP_SNIFF_REGEX_ANALYSED = (
+    r"[\x00-\x08\x0B\x0C\x0E-\x1F]"
+    r"|\{\\rtf"
+    r"|\\(X[0-9A-Fa-f]{2,}|[TSREFHN]|\.(br|sp|in|ti|fi|nf|ce|sk)[^\\]{0,6})\\"
+    r"|</?[A-Za-z][A-Za-z0-9]{0,9}(\s[^<>]{0,4000})?/?>"
+    r"|<[?!][A-Za-z]"
+    r"|&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
+)
+_MARKUP_CONTROL_CHARACTER = r"[\x00-\x08\x0B\x0C\x0E-\x1F]"  # the regex's first alternative, unchanged
+_MARKUP_PREFILTER_ACTIVE = MARKUP_SNIFF_REGEX == _MARKUP_SNIFF_REGEX_ANALYSED
+if not _MARKUP_PREFILTER_ACTIVE:
+    print("ANON_PLAN_ONCE_V1: MARKUP_SNIFF_REGEX is not the analysed regex; markup prefilter off (plain sniff)")
+
+
+def _markup_prefilter(text):
+    """Necessary condition for text.rlike(MARKUP_SNIFF_REGEX): a backslash, "<", "&" or a sniffed control character.
+
+    Three literal substring tests first; the one-character-class regex only runs on texts with none of the three.
+    """
+    return (
+        text.contains("\\")
+        | text.contains("<")
+        | text.contains("&")
+        | text.rlike(_MARKUP_CONTROL_CHARACTER)
+    )
+
+
+def _markup_sniff(text):
+    """coalesce(text rlike MARKUP_SNIFF_REGEX, false), with the regex evaluated only where _markup_prefilter holds.
+
+    The same value on every row as the plain sniff (a NULL text gives False). CASE, not AND, so the regex is never
+    evaluated for a row the prefilter rules out.
+    """
+    plain_sniff = F.coalesce(text.rlike(MARKUP_SNIFF_REGEX), F.lit(False))
+    if not _MARKUP_PREFILTER_ACTIVE:
+        return plain_sniff
+    return F.when(F.coalesce(_markup_prefilter(text), F.lit(False)), plain_sniff).otherwise(F.lit(False))
+
+
 def _markup_requeue(cfg):
     """MARKUP_NORMALISE_V1 (2026-12-01): rows anonymised before v3.5 whose source text carries document markup.
 
@@ -1523,8 +1572,7 @@ def _markup_requeue(cfg):
     for source_column in cfg["text_cols"]:
         if cfg.get("text_modes", {}).get(source_column, "scalar") == "json_string_leaves":
             continue
-        has_markup = has_markup | F.coalesce(
-            F.col(source_column).cast("string").rlike(MARKUP_SNIFF_REGEX), F.lit(False))
+        has_markup = has_markup | _markup_sniff(F.col(source_column).cast("string"))  # ANON_PLAN_ONCE_V1
     return (
         (F.col("anon_status") == "anonymized")
         & ~F.col("anon_redactor_version").eqNullSafe(F.lit(REDACTOR_VERSION))
@@ -2290,6 +2338,17 @@ def ensure_feed_output_columns(cfg):
                   f"('ig_risk'='{risk}', 'ig_severity'='{severity}')")
 
 
+def _persist_candidates(candidates, stage):
+    """ANON_PLAN_ONCE_V1 (2026-12-06): evaluate the candidate set once; return the stage table it was written to.
+
+    The candidate set (drift union cheap, one row per key) was a lazy DataFrame read twice, for the metrics and for
+    the capped slice; each read re-ran the full source scan, the cheap predicate (with the markup sniff) and the
+    drift join. Only the narrow columns are kept (keys, _priority, _drift, _cheap). The caller drops the stage.
+    """
+    candidates.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(stage)
+    return spark.table(stage)
+
+
 def run_feed(feed):
     ensure_control_tables(spark)
     _assert_feed_grain_approved(feed)
@@ -2301,6 +2360,7 @@ def run_feed(feed):
     planned = datetime.now(timezone.utc)
     source = spark.table(cfg["table"]).where(F.expr(cfg["eligibility"]))
     work_stage = f"{CONTROL_SCHEMA}._work_{_safe_name(feed)}_{_safe_name(RUN_ID)}"
+    candidate_stage = f"{CONTROL_SCHEMA}._cand_{_safe_name(feed)}_{_safe_name(RUN_ID)}"  # ANON_PLAN_ONCE_V1
 
     key_priority = [
         *cfg["key_cols"],
@@ -2329,6 +2389,7 @@ def run_feed(feed):
         )
     )
     try:
+        candidates = _persist_candidates(candidates, candidate_stage)  # ANON_PLAN_ONCE_V1: one pass, read back
         candidate_metrics = candidates.agg(
             F.count("*").alias("eligible_total"),
             F.sum(F.col("_drift").cast("long")).alias("drift_total"),
@@ -2581,6 +2642,7 @@ def run_feed(feed):
         }
     finally:
         spark.sql(f"DROP TABLE IF EXISTS {work_stage}")
+        spark.sql(f"DROP TABLE IF EXISTS {candidate_stage}")  # ANON_PLAN_ONCE_V1
 
 ensure_control_tables(spark)
 try:

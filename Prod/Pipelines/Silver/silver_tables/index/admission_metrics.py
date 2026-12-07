@@ -14,6 +14,7 @@ from silver_tables._common.journey import (
     SRC_PATHOLOGY_REPORT_VERSIONS,
     SRC_PHARMACY_ISSUE,
     _allergy_canonical_pregate,
+    _anon_output_or_null,
     _baby_delivery_canonical,
     _cancer_treatment_canonical_pregate,
     _cc_daily_score_canonical_pregate,
@@ -149,6 +150,16 @@ def _pharmacy_issue_canonical():
         s.DMD_VTM_CODE.alias("_dmd_code"),
         s.DMD_VTM_NAME.alias("_dmd_display"),
     )
+
+
+def _pathology_report_blank_text_rows():
+    # Pathology report versions with no report text: the rows the admission gate counts as excluded_no_text.
+    # S8_ANON_REPORT_TEXT_V1: journey._pathology_report_document_base reads r._anon_report_text
+    # (ANON_TEXT_PUBLISH_V1), so add it the same way journey._pathology_report_document_text_rows does.
+    # For blank report text the result is NULL.
+    r = read_source(SRC_PATHOLOGY_REPORT_VERSIONS)
+    r = r.withColumn("_anon_report_text", _anon_output_or_null(r, "anon_report_text", ["report_text"]))
+    return r.where(r.report_text.isNull() | (F.trim(r.report_text) == ""))
 
 
 @materialized_view(
@@ -337,11 +348,7 @@ def admission_metrics():
             F.lit("document_history"), F.lit(True)
         ))
         .unionByName(lane(
-            _pathology_report_document_base(
-                read_source(SRC_PATHOLOGY_REPORT_VERSIONS).where(
-                    F.col("report_text").isNull() | (F.trim(F.col("report_text")) == "")
-                )
-            ),
+            _pathology_report_document_base(_pathology_report_blank_text_rows()),  # S8_ANON_REPORT_TEXT_V1
             "pathology_report", F.lit("excluded_no_text"), F.lit(False)
         ))
         .unionByName(fact_lane(

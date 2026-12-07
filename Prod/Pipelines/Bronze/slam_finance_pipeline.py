@@ -2136,10 +2136,17 @@ if RUN_FINANCE and table_exists(T_FIN):
                     WHERE SOURCE_PRESENT_IND) a,
                    (SELECT COUNT(*) FROM {SRC_FIN}) b""",
         lambda r: r["a"] == r["b"]))
+    # SUNDAY_FIX_20261206 SLAM_FIN_COST_DECIMAL_V1: compare exact DECIMAL sums, not rounded DOUBLE sums.
+    # SUM over DOUBLE depends on summation order, so the bronze and raw totals of identical data can
+    # land either side of a half-penny and round differently (2026-12-06: .19 vs .18 on GBP 977m).
+    # Each DOUBLE cost is cast to DECIMAL(24,10) row by row (identical on both sides; max |Cost| is
+    # 250,000, far inside 10^14), and the duplicate count to DECIMAL(10,0), so the product is
+    # DECIMAL(35,10) with no scale loss and the sums are exact and order-independent.
     _validation.append(_check("fin_cost_conserved",
-        f"""SELECT round((SELECT SUM(COST * SOURCE_DUPLICATE_COUNT) FROM {T_FIN}
-                    WHERE SOURCE_PRESENT_IND), 2) a,
-                   round((SELECT SUM(Cost) FROM {SRC_FIN}), 2) b""",
+        f"""SELECT (SELECT SUM(CAST(COST AS DECIMAL(24,10))
+                               * CAST(SOURCE_DUPLICATE_COUNT AS DECIMAL(10,0)))
+                    FROM {T_FIN} WHERE SOURCE_PRESENT_IND) a,
+                   (SELECT SUM(CAST(Cost AS DECIMAL(24,10))) FROM {SRC_FIN}) b""",
         lambda r: r["a"] == r["b"]))
 if RUN_PLICS and table_exists(T_COST):
     _validation.append(_check("plics_no_orphans",
@@ -2230,5 +2237,4 @@ PROMOTION_EVIDENCE_REQUIRED = {
     ],
 }
 print(json.dumps({"promotion_evidence_required": PROMOTION_EVIDENCE_REQUIRED}, sort_keys=True))
-
 

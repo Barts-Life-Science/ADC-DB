@@ -6,6 +6,7 @@
 # BRONZE_FIX_946452877034658_V1
 
 # ANON_B1_PERF_20260904_V1
+# ANON_TIMEOUT_PARTIAL_V1 (2026-12-06): engine notebook timeout -> partial invocation (raise if stuck)
 """Bronze-job task wrapper for the anonymous-text engine.
 
 Actions:
@@ -298,6 +299,110 @@ def summarize_feed(feed):
     return (RUN_ID, feed, latest["eligible_total"], latest["work_rows"], latest["processed"], remaining, now, outcome)
 
 
+# ANON_TIMEOUT_PARTIAL_V1 (2026-12-06): helpers for an engine run that hit the notebook timeout.
+ENGINE_TIMEOUT_STOP_REASON = "engine_timeout"
+ENGINE_BATCH_LANES = ("resolved", "unresolved", "document_context")
+
+
+def _is_engine_timeout(error):
+    """True when dbutils.notebook.run gave up on the engine (NotebookExecutionException: TIMEDOUT: Run timed out)."""
+    return re.search(r"\bTIMEDOUT\b", f"{error!s} {error!r}") is not None  # whole word: not e.g. ETIMEDOUT
+
+
+def _engine_run_id(feed):
+    """The run_id this task passes to the engine for a feed run (see _run_engine: f"{RUN_ID}_{suffix}")."""
+    return f"{RUN_ID}_{feed}"
+
+
+def _drop_engine_stage_tables(feed):
+    """Drop the stage tables a timed-out engine run of this feed left in CONTROL_SCHEMA; return their names.
+
+    The engine drops them in its own finally, which never runs when the notebook is killed. Only tables named for
+    this feed and this engine run id are dropped (UC table names are lower case). Best effort: a failed drop is
+    printed, never raised, so it cannot hide the timeout outcome.
+    """
+    safe = lambda value: re.sub(r"[^A-Za-z0-9_]", "_", value).lower()  # the engine's _safe_name, lower-cased
+    feed_run = f"{safe(feed)}_{safe(_engine_run_id(feed))}"
+    exact = {f"_work_{feed_run}", f"_cand_{feed_run}", f"_stage_identifier_{safe(_engine_run_id(feed))}"}
+    stage_prefix = f"_stage_{feed_run}_"  # merge/ack/write/touch stages: _stage_<feed>_<run>_<lane>[_suffix]
+    dropped = []
+    try:
+        names = [row.tableName for row in spark.sql(f"SHOW TABLES IN {CONTROL_SCHEMA}").collect()]
+    except Exception as error:
+        print(f"ANON_TIMEOUT_PARTIAL_V1: could not list {CONTROL_SCHEMA}: {error!r}")
+        return dropped
+    for name in names:
+        if name.lower() in exact or name.lower().startswith(stage_prefix):
+            try:
+                spark.sql(f"DROP TABLE IF EXISTS {_qtable(f'{CONTROL_SCHEMA}.{name}')}")
+                dropped.append(name)
+            except Exception as error:
+                print(f"ANON_TIMEOUT_PARTIAL_V1: could not drop {name}: {error!r}")
+    return dropped
+
+
+def _engine_timeout_result(feed):
+    """Result dict for a timed-out engine run, built from the engine_progress rows it wrote before it was stopped.
+
+    processed = rows merged by its batches, touched = rows touched; eligible_total and work_rows come from its plan
+    row when planning finished. Only rows of this engine run id written since this task started are counted.
+    """
+    result = {"status": "partial", "stop_reason": ENGINE_TIMEOUT_STOP_REASON, "processed": 0, "touched": 0}
+    progress_table = f"{CONTROL_SCHEMA}.engine_progress"
+    if not spark.catalog.tableExists(progress_table):
+        return result
+    rows = (
+        spark.table(progress_table)
+        .where((F.col("run_id") == _engine_run_id(feed)) & (F.col("started_at") >= F.lit(STARTED)))
+        .select("lane", "batch_rows", "cursor", "finished_at")
+        .collect()
+    )
+    result["processed"] = sum(int(row.batch_rows or 0) for row in rows if row.lane in ENGINE_BATCH_LANES)
+    result["touched"] = sum(int(row.batch_rows or 0) for row in rows if row.lane == "touch")
+    plans = sorted((row for row in rows if row.lane == "plan"), key=lambda row: row.finished_at)
+    if plans:
+        plan = json.loads(plans[-1].cursor or "{}")
+        result["eligible_total"] = plan.get("eligible_total")
+        result["work_rows"] = plan.get("work_rows")
+        result["drift_settled"] = plan.get("drift_settled")
+        if plan.get("eligible_total") is not None:
+            result["remaining_estimate"] = max(
+                int(plan["eligible_total"]) - result["processed"] - result["touched"]
+                - int(plan.get("drift_settled") or 0),
+                0,
+            )
+    return result
+
+
+def _previous_invocation(feed):
+    """The latest feed_invocations row for this feed (any pipeline run), or None."""
+    if not spark.catalog.tableExists(INVOCATIONS):
+        return None
+    return (
+        spark.table(INVOCATIONS)
+        .where(F.col("feed") == feed)
+        .orderBy(F.col("recorded_at").desc())
+        .first()
+    )
+
+
+def _no_progress(processed, touched):
+    """An invocation made no progress when it neither processed nor touched a row."""
+    return int(processed or 0) + int(touched or 0) == 0
+
+
+def _feed_is_stuck(feed, timeout_result):
+    """True when this timeout made no progress and the feed's previous invocation was a no-progress timeout too."""
+    if not _no_progress(timeout_result.get("processed"), timeout_result.get("touched")):
+        return False
+    previous = _previous_invocation(feed)
+    return (
+        previous is not None
+        and previous["stop_reason"] == ENGINE_TIMEOUT_STOP_REASON
+        and _no_progress(previous["processed"], previous["touched"])
+    )
+
+
 if ACTION == "init":
     init_result = _run_engine("init_controls", None, "init", False, 1800)
     fingerprint_result = _run_engine(
@@ -317,8 +422,17 @@ elif ACTION == "run":
     try:
         result = _run_engine("run", FEED, FEED, True, MAX_RUNTIME_SECONDS)
     except Exception as error:
-        record_invocation(FEED, {"status": "failed", "stop_reason": repr(error)})
-        raise
+        if not _is_engine_timeout(error):
+            record_invocation(FEED, {"status": "failed", "stop_reason": repr(error)})
+            raise
+        # ANON_TIMEOUT_PARTIAL_V1: the engine over-ran its notebook timeout. Clean up after it, count what it
+        # finished, and record a partial invocation, unless the feed timed out twice running without progress.
+        result = _engine_timeout_result(FEED)
+        result["dropped_stage_tables"] = _drop_engine_stage_tables(FEED)
+        print(bronze_json({"anon_engine_timeout": FEED, "error": repr(error)[:1000], **result}))
+        if _feed_is_stuck(FEED, result):
+            record_invocation(FEED, {**result, "status": "failed"})
+            raise
     record_invocation(FEED, result)
     if result.get("status") not in {"success", "partial"}:
         raise RuntimeError(f"anon engine failed for {FEED}: {result}")

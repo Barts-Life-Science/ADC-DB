@@ -53,8 +53,23 @@ print(f"parent_run_id={PARENT_RUN_ID or '-'} bronze_job_id={BRONZE_JOB_ID} isola
 # COMMAND ----------
 
 def get_run(run_id):
-    """Full Jobs API record of one job run (tasks included)."""
-    return api.do("GET", "/api/2.1/jobs/runs/get", query={"run_id": int(run_id)})
+    """Full Jobs API record of one job run, with every page of tasks merged in.
+
+    BRONZE_GATE_API22_V1 (2026-12-06): API 2.1 refuses runs with more than 100 tasks (the bronze job has 102
+    since 2026-12-01); API 2.2 returns tasks in pages of 100 with a next_page_token.
+    """
+    run, page = None, None
+    while True:
+        query = {"run_id": int(run_id), **({"page_token": page} if page else {})}
+        response = api.do("GET", "/api/2.2/jobs/runs/get", query=query)
+        if run is None:
+            run = response
+        else:
+            run.setdefault("tasks", []).extend(response.get("tasks", []))
+        page = response.get("next_page_token")
+        if not page:
+            run.pop("next_page_token", None)
+            return run
 
 
 def latest_attempts(run):
@@ -174,4 +189,3 @@ if blocking and RAISE_ON_BLOCKING:
                        + "\n- ".join(blocking))
 
 dbutils.notebook.exit(json.dumps(summary))
-

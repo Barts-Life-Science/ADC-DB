@@ -728,19 +728,55 @@ def build_parent(versions):
     return {"mode": "BUILD", "write": write, "gate": gate}
 
 
-def attribute_gates(source_rows, temporal_columns, multi_count):
+# SUNDAY_FIX_20261206 LUNA_EAL_FIELD_ORPHANS_V1: EAL Additional can carry fields for waiting-list
+# entries that are not in EAL Core (from 2026-12: free-text FieldOID 1011 on non-elective lists).
+# Those rows are published with PARENT_PRESENT_IND NULL (no parent found). Fields in
+# STRICT_PARENT_FIELD_OIDS are EAL-scoped, so an orphan on any of them is still a failure.
+STRICT_PARENT_FIELD_OIDS = (118, 1198)
+
+
+def orphan_rows_by_field(df):
+    """Count rows whose parent lookup found nothing (PARENT_PRESENT_IND IS NULL), keyed by FIELD_OID."""
+    rows = (
+        df.where(F.col("PARENT_PRESENT_IND").isNull())
+        .groupBy("FIELD_OID").count()
+        .collect()
+    )
+    return {str(r["FIELD_OID"]): int(r["count"]) for r in rows}
+
+
+def assert_strict_fields_parented(orphans_by_field, where):
+    """Fail when any EAL-scoped field (118, 1198) has an orphan row."""
+    strict = {f: n for f, n in orphans_by_field.items()
+              if f in {str(oid) for oid in STRICT_PARENT_FIELD_OIDS}}
+    assert not strict, f"{where}: EAL-scoped fields have rows with no parent {strict}"
+
+
+def attribute_gates(source_rows, temporal_columns, multi_count, expected_orphans):
+    """Publish-side gates for the attribute table.
+
+    expected_orphans is the orphan count measured at build time (or, on NO_OP, the table's own
+    count). The strict-field check is recomputed from the table, so a regression on 118/1198
+    fails even when the expected count is taken from the table itself.
+    """
     active = spark.table(TARGET_ATTRIBUTE).where(F.col("SOURCE_PRESENT_IND"))
     assert verify_unique_key(
         active, ["SOURCE_SYSTEM_OID", "WAITING_LIST_OID", "FIELD_OID"]
     ) == source_rows
-    missing = active.where(F.col("PARENT_PRESENT_IND").isNull()).count()
-    assert missing == 0, f"{TARGET_ATTRIBUTE}: {missing} parent lookups absent"
+    published_orphans = orphan_rows_by_field(active)
+    missing = sum(published_orphans.values())
+    assert missing == expected_orphans, (
+        f"{TARGET_ATTRIBUTE}: {missing} parent lookups absent, expected {expected_orphans} "
+        f"(by field {published_orphans})")
+    assert_strict_fields_parented(published_orphans, TARGET_ATTRIBUTE)
     assert active.where(F.col("FIELD_VALUE_KIND") == "multi").count() == multi_count
     assert_dq_triplets(TARGET_ATTRIBUTE, temporal_columns)
     ig_tag_gate(TARGET_ATTRIBUTE)
     return {
         "rows": source_rows,
         "multi_value_rows": multi_count,
+        "orphan_rows": missing,
+        "orphan_rows_by_field": published_orphans,
         "fingerprint": table_fingerprint(TARGET_ATTRIBUTE),
     }
 
@@ -754,8 +790,12 @@ def build_attribute(source_versions, parent_version):
             c[:-len("_FUTURE_IND")] for c in active.columns if c.endswith("_FUTURE_IND")
         )
         multi_count = active.where(F.col("FIELD_VALUE_KIND") == "multi").count()
-        gate = attribute_gates(active.count(), temporal, multi_count)
-        return {"mode": "NO_OP", "write": None, "gate": gate}
+        # LUNA_EAL_FIELD_ORPHANS_V1: unchanged sources, so the published orphan count is the
+        # expected one; attribute_gates still fails on any orphan in fields 118/1198.
+        expected_orphans = active.where(F.col("PARENT_PRESENT_IND").isNull()).count()
+        gate = attribute_gates(active.count(), temporal, multi_count, expected_orphans)
+        return {"mode": "NO_OP", "write": None, "gate": gate,
+                "orphan_rows_by_field": gate["orphan_rows_by_field"]}
     raw = read_pinned(SRC_ATTRIBUTE, versions)
     source_rows = verify_unique_key(raw, ["SourceSystemOID", "WaitingListOID", "FieldOID"])
     selected = source_select(raw)
@@ -781,8 +821,15 @@ def build_attribute(source_versions, parent_version):
         F.lit(True).alias("_PARENT_MATCH"),
     )
     joined = selected.join(parent, ["SOURCE_SYSTEM_OID", "WAITING_LIST_OID"], "left")
-    missing = joined.where(F.col("_PARENT_MATCH").isNull()).count()
-    assert missing == 0, f"{missing} EAL attribute rows have no parent"
+    # LUNA_EAL_FIELD_ORPHANS_V1: publish every attribute row. An orphan keeps the NULL
+    # PARENT_PRESENT_IND the left join gives it (a matched parent always carries true/false).
+    build_orphans = {
+        str(r["FIELD_OID"]): int(r["count"])
+        for r in joined.where(F.col("_PARENT_MATCH").isNull()).groupBy("FIELD_OID").count().collect()
+    }
+    assert_strict_fields_parented(build_orphans, "EAL attribute build")
+    expected_orphans = sum(build_orphans.values())
+    print("[B3_LUNA_EAL] attribute orphan_rows_by_field: " + json.dumps(build_orphans, sort_keys=True))
     joined = joined.drop("_PARENT_MATCH")
     dq_df, temporal = dq_all_clinical(joined, {"ADC_UPDT"})
     write = None
@@ -795,13 +842,16 @@ def build_attribute(source_versions, parent_version):
             "Polymorphic values are retained verbatim; FIELD_VALUE_KIND describes but never collapses them.",
             {
                 "FIELD_VALUE_KIND": "rvid, date, var, int, empty, or multi when multiple source value columns are populated.",
-                "PARENT_PRESENT_IND": "Snapshot-presence state inherited from the parent waiting-list product.",
+                "PARENT_PRESENT_IND": (
+                    "Snapshot-presence state inherited from the parent waiting-list product; NULL when "
+                    "the waiting-list entry is not in EAL Core (e.g. non-elective lists carrying free-text "
+                    "field 1011). Fields 118 and 1198 always have a parent."),
             },
     )
     ig_tag_table(TARGET_ATTRIBUTE, {"FIELD_VALUE_VAR": ("4", "2")})
-    gate = attribute_gates(source_rows, temporal, multi_count)
+    gate = attribute_gates(source_rows, temporal, multi_count, expected_orphans)
     _record_target_versions(TARGET_ATTRIBUTE, versions)
-    return {"mode": "BUILD", "write": write, "gate": gate}
+    return {"mode": "BUILD", "write": write, "gate": gate, "orphan_rows_by_field": build_orphans}
 
 
 def procedure_source_gates(procedure_raw, core_raw):
@@ -980,5 +1030,4 @@ except Exception as exc:
 
 print("[B3_LUNA_EAL] " + json.dumps(payload, sort_keys=True, default=str))
 dbutils.notebook.exit(json.dumps(payload, sort_keys=True, default=str))
-
 
